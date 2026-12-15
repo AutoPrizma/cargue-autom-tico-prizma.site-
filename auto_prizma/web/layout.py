@@ -38,7 +38,7 @@ NAV_ITEMS = (
     ("n8n", "Automatizaciones", "/automatizaciones-n8n", "codigo"),
 )
 
-_PRIZMA_TAB_KEYS = {"prizma", "test", "auditor", "cargue", "cursos", "historial", "reportes", "curso-auditor"}
+_PRIZMA_TAB_KEYS = {"prizma", "test", "auditor", "cargue", "cursos", "reportes", "curso-auditor"}
 _WORKSPACE_TABS = {
     "prizma": (
         ("auditor", "Auditor", "/auditor"),
@@ -47,7 +47,6 @@ _WORKSPACE_TABS = {
         ("curso-auditor", "Auditar curso", "/auditor-curso"),
         ("cursos", "Cursos", "/cursos"),
         ("cargue", "En curso", "/cargue-actual"),
-        ("historial", "Historial", "/historial"),
         ("reportes", "Reportes", "/reportes"),
     ),
     "moodle": (

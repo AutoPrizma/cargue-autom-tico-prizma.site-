@@ -26,6 +26,7 @@ RESOURCE_KINDS = (
     ("h5p", "Recurso H5P"),
     ("infografia", "Infografía"),
     ("video-avatar", "Video interactivo (avatar)"),
+    ("video-intro", "Video de introducción/cierre"),
     ("pdf", "PDF"),
     ("reto", "Reto evaluativo"),
     ("otro", "Otros (no compatibles)"),
@@ -39,6 +40,8 @@ def resource_kind(row):
     if categoria == "CHALLENGE" and tipo == "reto evaluativo":
         return "reto"
     if categoria in {"OVI", "OVA"}:
+        if tipo in {"video intro", "video cierre"}:
+            return "video-intro"
         if tipo == "recurso h5p":
             return "h5p"
         if tipo == "infografia" and categoria == "OVI":
@@ -118,6 +121,8 @@ def destination_for(row):
         return {"block": "digital", "label": "Recurso educativo digital", "module": "h5p", "extension": ".h5p"}
     if categoria == "OVA" and tipo.startswith("video interactivo"):
         return {"block": "audiovisual", "label": "Recurso educativo audiovisual", "module": "h5p", "extension": ".h5p"}
+    if categoria == "OVI" and tipo in {"video intro", "video cierre"}:
+        return {"block": "audiovisual", "label": "Recurso educativo audiovisual", "module": "file", "extension": "video"}
     if categoria == "OVA" and tipo == "recurso h5p":
         return {"block": "digital", "label": "Recurso educativo digital", "module": "h5p", "extension": ".h5p"}
     if categoria == "CHALLENGE" and tipo == "reto evaluativo":
@@ -145,7 +150,11 @@ def resolve_resource(row, indexed_files):
     title_matches = [item for item in indexed_files if matches_prefix(title_key, item["key"])]
     link_matches = [item for item in indexed_files if matches_prefix(link_key, item["key"])]
     candidatos = exact or title_matches or link_matches
-    compatibles = [item for item in candidatos if item["extension"] == destino["extension"]]
+    compatibles = [
+        item for item in candidatos
+        if item["extension"] == destino["extension"]
+        or (destino["extension"] == "video" and item["extension"] in {".mp4", ".webm", ".mov", ".m4v"})
+    ]
 
     if len(compatibles) == 1:
         return {"status": "matched", "path": compatibles[0]["path"], "candidates": [compatibles[0]["path"]]}
@@ -161,7 +170,7 @@ def index_resource_files(root):
     for carpeta, _directorios, nombres in os.walk(root):
         for nombre in nombres:
             extension = os.path.splitext(nombre)[1].lower()
-            if extension not in {".pdf", ".h5p"}:
+            if extension not in {".pdf", ".h5p", ".mp4", ".webm", ".mov", ".m4v"}:
                 continue
             ruta = os.path.join(carpeta, nombre)
             indexed.append({

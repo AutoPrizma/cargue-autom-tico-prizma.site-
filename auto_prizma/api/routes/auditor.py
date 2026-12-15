@@ -306,15 +306,32 @@ def _pagina_resultado(res, nombre_matriz, active="auditor", action="/auditor"):
             cuerpo = "El syllabus es consistente con la matriz."
             clase, ico = "ok", "check-circulo"
         else:
-            cuerpo = (
-                str(sy.get("avisos", 0))
-                + " aviso(s): revisa las filas de la auditoría para el detalle."
+            diferencias = [
+                fila for fila in sy.get("filas", [])
+                if fila.get("ok") is False
+            ]
+            detalles = "".join(
+                "<li><strong>" + _e(fila.get("campo") or "Dato")
+                + ":</strong> " + _e(fila.get("detalle") or "No coincide con la matriz.")
+                + "</li>"
+                for fila in diferencias[:3]
             )
+            restantes = len(diferencias) - 3
+            if restantes > 0:
+                detalles += "<li>Y " + str(restantes) + " diferencia(s) más.</li>"
+            if detalles:
+                cuerpo = (
+                    str(sy.get("avisos", len(diferencias)))
+                    + " dato(s) para revisar:"
+                    + "<ul class='aud-syllabus-diferencias'>" + detalles + "</ul>"
+                )
+            else:
+                cuerpo = str(sy.get("avisos", 0)) + " dato(s) para revisar."
             clase, ico = "ambar", "alerta"
         syllabus = (
             '<div class="aviso ' + clase + '" role="status">' + icon(ico)
             + "<div><strong>Syllabus: " + _e(sy.get("nombre") or "")
-            + "</strong><p>" + html.escape(cuerpo) + "</p></div></div>"
+            + "</strong><div>" + cuerpo + "</div></div></div>"
         )
 
     contenido = (

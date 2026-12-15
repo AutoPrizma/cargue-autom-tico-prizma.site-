@@ -128,7 +128,7 @@ def test_n8n_endpoint_rejects_unknown_flow():
 
 def test_n8n_page_has_prizma_course_weeks_shortcut():
     page = _client().get("/automatizaciones-n8n").text
-    api_card = page.index('href="https://api.prizma.site/"')
+    api_card = page.index('href="https://api.prizma.site/admin/login/?next=/admin/"')
     weeks_card = page.index('href="https://api.prizma.site/v1/utilities/mydev/001/import-csv-view/"')
     ordered_cards = [
         page.index("<h2>API de PRIZMA</h2>"),
@@ -155,6 +155,11 @@ def test_resource_download_card_uses_the_shared_native_modal():
     assert 'name="dividirPorUnidad"' in page
     assert '<option value="No" selected>No</option>' in page
     assert "n8n-embed-frame" not in page
+    assert 'a.className=texto==="Abrir carpeta en Google Drive"?"n8n-drive-link"' in page
+    assert '.n8n-result .n8n-drive-link{display:flex' in page
+    assert "Abrir carpeta en Google Drive" in page
+    assert 'box.dataset.completed==="true"' in page
+    assert "Descarga completada ✓" in page
 
 
 def test_resource_download_status_is_polled_server_side(monkeypatch):
