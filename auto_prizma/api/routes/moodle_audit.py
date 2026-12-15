@@ -18,7 +18,9 @@ from auto_prizma.services.moodle_audit import (
     cancel_moodle_audit,
     get_moodle_audit_job,
     latest_moodle_audit,
+    pause_moodle_audit,
     public_moodle_audit_status,
+    resume_moodle_audit,
     start_moodle_audit,
 )
 from auto_prizma.web.course_audit_views import render_moodle_audit_page
@@ -101,6 +103,34 @@ def moodle_audit_cancel(job_id: str, request: Request):
         return JSONResponse({"error": "Auditoría no encontrada."}, status_code=404)
     try:
         cancel_moodle_audit(job)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
+    return JSONResponse(public_moodle_audit_status(job))
+
+
+@app.post("/moodle-auditor-curso/{job_id}/pausar")
+def moodle_audit_pause(job_id: str, request: Request):
+    if not _request_is_local(request):
+        return JSONResponse({"error": "Disponible solo desde la instancia local."}, status_code=403)
+    job = get_moodle_audit_job(job_id, _owner())
+    if not job:
+        return JSONResponse({"error": "Auditoría no encontrada."}, status_code=404)
+    try:
+        pause_moodle_audit(job)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
+    return JSONResponse(public_moodle_audit_status(job))
+
+
+@app.post("/moodle-auditor-curso/{job_id}/reanudar")
+def moodle_audit_resume(job_id: str, request: Request, reintentar_fallido: bool = False):
+    if not _request_is_local(request):
+        return JSONResponse({"error": "Disponible solo desde la instancia local."}, status_code=403)
+    job = get_moodle_audit_job(job_id, _owner())
+    if not job:
+        return JSONResponse({"error": "Auditoría no encontrada."}, status_code=404)
+    try:
+        resume_moodle_audit(job, retry_last_failed=reintentar_fallido)
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=409)
     return JSONResponse(public_moodle_audit_status(job))

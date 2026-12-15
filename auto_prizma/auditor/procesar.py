@@ -793,6 +793,20 @@ def _texto_docx(datos):
             xml = z.read("word/document.xml").decode("utf-8", "replace")
     except Exception as exc:  # noqa: BLE001
         return None, f"no se pudo leer el .docx: {exc}"
+    # Word guarda los números y viñetas automáticos en w:numPr, no dentro de
+    # w:t. Conservar una marca de lista evita perder los temas de las celdas
+    # de tablas cuando se aplana el XML a texto.
+    def marcar_elemento_lista(parrafo):
+        if re.search(r"<w:numPr(?:\s|>)", parrafo):
+            return "• " + parrafo
+        return parrafo
+
+    xml = re.sub(
+        r"<w:p(?:\s[^>]*)?>.*?</w:p>",
+        lambda match: marcar_elemento_lista(match.group(0)),
+        xml,
+        flags=re.S,
+    )
     xml = xml.replace("</w:p>", "\n").replace("<w:br/>", "\n").replace("<w:cr/>", "\n")
     xml = xml.replace("<w:tab/>", "\t").replace("</w:tc>", "\t")  # celdas de tabla
     texto = re.sub(r"<[^>]+>", "", xml)
@@ -970,7 +984,10 @@ def parse_syllabus(texto):
             l = linea.strip()
             if not l or re.match(r"(?i)unidad\s+\d+", l):
                 continue                            # su propia línea de encabezado
-            if l.startswith(("-", "•")) or re.search(r"\s-\s", l):
+            es_lista_numerada = re.match(r"^\d{1,3}[.)]\s+", l)
+            if es_lista_numerada:
+                partes = [re.sub(r"^\d{1,3}[.)]\s+", "", l)]
+            elif l.startswith(("-", "•")) or re.search(r"\s-\s", l):
                 partes = re.split(r"(?:^|(?<=\s))-\s*|\u2022\s*", l)
             else:
                 if temas:

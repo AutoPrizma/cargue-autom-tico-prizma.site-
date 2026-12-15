@@ -7,7 +7,9 @@ moodle-auditoria-. Un solo trabajo por persona y cancelacion limpia.
 """
 
 import json
+import hashlib
 import os
+import threading
 import zlib
 
 import pytest
@@ -29,6 +31,7 @@ class _ClienteFalso:
         self.pdf_descargable = pdf_descargable
         self.abiertas = []
         self.auditadas = []
+        self.reinicios_pestana = 0
         self.cerrado = False
 
     def list_weeks(self):
@@ -43,6 +46,9 @@ class _ClienteFalso:
     def audit_activity(self, url):
         self.auditadas.append(url)
         return dict(self.sondas.get(url, {"error": "Sonda no preparada"}))
+
+    def reset_audit_page(self):
+        self.reinicios_pestana += 1
 
     def fetch_bytes(self, url, tope=None):
         if self.pdf_descargable is None:
@@ -117,6 +123,7 @@ def test_auditoria_completa_recorre_semanas_y_deja_reporte(monkeypatch, tmp_path
 
     assert trabajo["finished"] is True
     assert trabajo["status"] == "completed"
+    assert cliente.reinicios_pestana == 1
     assert cliente.abiertas == ["Semana 1", "Semana 2"]
     assert cliente.cerrado is True
 
@@ -277,7 +284,7 @@ def test_auditoria_cancelada_no_agrega_filas_de_recursos_pendientes(monkeypatch,
     assert cliente.auditadas == [CURSO + "&a=1"]
 
 
-def test_tres_timeouts_consecutivos_detienen_el_recorrido(monkeypatch, tmp_path):
+def test_timeouts_consecutivos_no_detienen_el_recorrido(monkeypatch, tmp_path):
     _aislar(monkeypatch, tmp_path)
     recursos = [
         {"id": str(i), "titulo": "Recurso " + str(i), "url": CURSO + "&a=" + str(i), "tipo": "page"}
@@ -292,11 +299,12 @@ def test_tres_timeouts_consecutivos_detienen_el_recorrido(monkeypatch, tmp_path)
 
     job = moodle_audit.start_moodle_audit("ana", CURSO)
 
-    assert job["status"] == "stopped"
-    assert len(cliente.auditadas) == moodle_audit.MAX_TIMEOUTS_CONSECUTIVOS
-    assert len(job["results"]) == moodle_audit.MAX_TIMEOUTS_CONSECUTIVOS
-    assert "3 recursos consecutivos" in job["message"]
-    assert "3 recursos consecutivos" in job["report"]["stoppedReason"]
+    assert job["status"] == "completed"
+    # La primera pasada y la repetición de coincidencias no comprobables.
+    assert len(cliente.auditadas) == len(recursos) * 2
+    assert len(job["results"]) == len(recursos)
+    assert [row["estado"] for row in job["results"]] == ["revisar"] * len(recursos)
+    assert cliente.cerrado is True
 
 
 def test_auditoria_sin_semanas_termina_con_error(monkeypatch, tmp_path):
@@ -367,3 +375,121 @@ def test_cancelar_trabajo_terminado_no_se_puede(monkeypatch, tmp_path):
 
     with pytest.raises(ValueError):
         moodle_audit.cancel_moodle_audit(trabajo)
+
+
+def test_pausa_y_reanudacion_conservan_el_punto_de_control():
+    resume_event = threading.Event()
+    resume_event.set()
+    job = {
+        "finished": False,
+        "cancel_requested": False,
+        "pause_requested": False,
+        "resume_event": resume_event,
+        "status": "auditing",
+        "message": "",
+        "progress": {"phase": "Abriendo el recurso"},
+    }
+
+    moodle_audit.pause_moodle_audit(job)
+    assert job["pause_requested"] is True
+    assert resume_event.is_set() is False
+
+    moodle_audit.resume_moodle_audit(job)
+    assert job["pause_requested"] is False
+    assert resume_event.is_set() is True
+    assert job["message"] == "Reanudando la auditoría..."
+
+
+def test_reintentar_ultimo_revisar_reemplaza_fila_sin_duplicarla():
+    url = CURSO + "&activity=1"
+    activity = {"titulo": "Lectura pendiente", "url": url, "tipo": "page"}
+    client = _ClienteFalso(sondas={url: {"encabezados": ["Lectura pendiente"], "texto_cuerpo": "Lectura pendiente contenido"}})
+    results = [{
+        "semana": "Semana 1", "actividad": "Lectura pendiente", "tipo": "page",
+        "estado": "revisar", "renderiza": "no", "titulo_interno": "",
+        "coincide": None, "detalle": "Timeout anterior",
+    }]
+    job = {"message": "", "progress": {}}
+
+    assert moodle_audit._retry_last_reviewed_activity(
+        job, client, results, [("Semana 1", [activity])]
+    ) is True
+
+    assert client.auditadas == [url]
+    assert len(results) == 1
+    assert results[0]["detalle"] != "Timeout anterior"
+
+
+def test_segunda_pasada_reintenta_coincidencia_no_o_vacia():
+    activities = [
+        {"titulo": "No coincide", "url": CURSO + "&a=1", "tipo": "page"},
+        {"titulo": "Sin coincidencia", "url": CURSO + "&a=2", "tipo": "page"},
+        {"titulo": "Coincide", "url": CURSO + "&a=3", "tipo": "page"},
+        {"titulo": "No existe", "url": "", "tipo": "page"},
+    ]
+    client = _ClienteFalso(sondas={
+        activity["url"]: {"error": "timeout", "timeout": True}
+        for activity in activities if activity["url"]
+    })
+    results = [
+        {"semana": "Semana 1", "actividad": "No coincide", "estado": "ok", "coincide": False},
+        {"semana": "Semana 1", "actividad": "Sin coincidencia", "estado": "revisar", "coincide": None},
+        {"semana": "Semana 1", "actividad": "Coincide", "estado": "ok", "coincide": True},
+        {"semana": "Semana 1", "actividad": "No existe", "estado": "falta", "coincide": None},
+    ]
+    resume_event = threading.Event()
+    resume_event.set()
+    job = {
+        "finished": False, "cancel_requested": False, "pause_requested": False,
+        "resume_event": resume_event, "progress": {}, "message": "",
+    }
+
+    assert moodle_audit._retry_unmatched_activities(
+        job, client, results, [("Semana 1", activities)], total=4
+    ) is True
+
+    assert client.auditadas == [CURSO + "&a=1", CURSO + "&a=2"]
+    assert len(results) == 4
+    assert job["progress"]["index"] == 6
+    assert job["progress"]["total"] == 6
+
+
+def test_reintento_de_reporte_solo_abre_filas_revisar_y_actualiza_el_mismo_archivo(monkeypatch, tmp_path):
+    _aislar(monkeypatch, tmp_path)
+    revisar_url = CURSO + "&a=2"
+    actividades = [
+        {"titulo": "Completo", "url": CURSO + "&a=1", "tipo": "page"},
+        {"titulo": "Falla temporal", "url": revisar_url, "tipo": "page"},
+    ]
+    cliente = _ClienteFalso(
+        recursos={"Semana 1": actividades},
+        sondas={revisar_url: {"encabezados": ["Falla temporal"], "texto_cuerpo": "Falla temporal contenido"}},
+    )
+    monkeypatch.setattr(cliente_moodle.MoodleClient, "launch", lambda *args, **kwargs: cliente)
+    filename = "moodle-auditoria-20261105T120000Z-12345678.json"
+    owner_hash = hashlib.sha256(b"ana").hexdigest()[:24]
+    report_path = tmp_path / "reportes" / "moodle" / owner_hash / filename
+    report_path.parent.mkdir(parents=True)
+    report_path.write_text("{}", encoding="utf-8")
+    report = {
+        "createdAt": "2026-11-05T12:00:00+00:00", "courseId": "42",
+        "summary": {"ok": 1, "revisar": 1, "falta": 1, "total": 3},
+        "rows": [
+            {"semana": "Semana 1", "actividad": "Completo", "estado": "ok", "coincide": True},
+            {"semana": "Semana 1", "actividad": "Falla temporal", "estado": "revisar", "coincide": None},
+            {"semana": "Semana 2", "actividad": "Ausente", "estado": "falta", "coincide": None},
+        ],
+    }
+
+    job = moodle_audit.start_moodle_audit(
+        "ana", CURSO, retry_report=report, retry_report_filename=filename
+    )
+
+    assert job["finished"] is True
+    assert job["status"] == "completed"
+    assert cliente.auditadas == [revisar_url]
+    assert [row["estado"] for row in job["report"]["rows"]] == ["ok", "ok", "falta"]
+    assert job["report"]["rows"][1]["coincide"] is None
+    saved = json.loads(report_path.read_text(encoding="utf-8"))
+    assert saved["summary"]["ok"] == 2
+    assert saved["summary"]["falta"] == 1

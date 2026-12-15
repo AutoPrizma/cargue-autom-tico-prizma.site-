@@ -880,8 +880,14 @@ class MoodleClient:
             page = self.context.new_page()
             self.audit_page = page
         descargas = []
+        reset_after = False
         on_download = lambda descarga: descargas.append(descarga)
         page.on("download", on_download)
+
+        def devolver_descarga(captura):
+            nonlocal reset_after
+            reset_after = True
+            return captura
 
         def resultado_descarga():
             if not descargas:
@@ -913,26 +919,45 @@ class MoodleClient:
         try:
             if self._cancel_requested():
                 return {"cancelled": True}
-            try:
-                # `commit` no se queda esperando el DOM de una navegación que
-                # Moodle convirtió en descarga de archivo.
-                page.goto(url, wait_until="commit", timeout=15_000)
-            except Exception as exc:
-                captura = esperar_descarga_si_inicio(exc)
-                if captura:
-                    return captura
-                raise
+            # Moodle puede dejar una navegación anterior sin resolver; se
+            # concede una pausa y cada reintento usa una pestaña recién creada.
+            if hasattr(page, "wait_for_timeout"):
+                page.wait_for_timeout(750)
+            # `commit` no espera el DOM de una descarga. Si cualquier primer
+            # intento falla (timeout, abortado u otro error de navegación), se
+            # descarta la pestaña atascada y se reabre la URL en una limpia.
+            for intento in range(2):
+                try:
+                    page.goto(url, wait_until="commit", timeout=30_000)
+                    break
+                except Exception as exc:
+                    captura = esperar_descarga_si_inicio(exc)
+                    if captura:
+                        return devolver_descarga(captura)
+                    if intento == 0:
+                        try:
+                            page.remove_listener("download", on_download)
+                        except Exception:
+                            pass
+                        self.reset_audit_page()
+                        page = self.context.new_page()
+                        self.audit_page = page
+                        page.on("download", on_download)
+                        if hasattr(page, "wait_for_timeout"):
+                            page.wait_for_timeout(2_000)
+                        continue
+                    raise
             captura = resultado_descarga()
             if captura:
-                return captura
+                return devolver_descarga(captura)
             if self._cancel_requested():
                 return {"cancelled": True}
             try:
-                page.wait_for_load_state("domcontentloaded", timeout=6_000)
+                page.wait_for_load_state("domcontentloaded", timeout=12_000)
             except PlaywrightTimeoutError:
                 pass
             try:
-                page.wait_for_load_state("networkidle", timeout=3_000)
+                page.wait_for_load_state("networkidle", timeout=5_000)
             except PlaywrightTimeoutError:
                 pass
             try:
@@ -944,27 +969,46 @@ class MoodleClient:
                       try { return !!(frame.contentDocument && frame.contentDocument.body && frame.contentDocument.body.innerText.trim()); }
                       catch (_) { return false; }
                     }""",
-                    timeout=5_000,
+                    timeout=8_000,
                 )
             except PlaywrightTimeoutError:
                 pass
             try:
-                return page.evaluate(_SONDA_ACTIVIDAD_JS)
+                resultado = page.evaluate(_SONDA_ACTIVIDAD_JS)
+                if isinstance(resultado, dict) and resultado.get("error"):
+                    reset_after = True
+                return resultado
             except Exception as exc:
+                reset_after = True
                 return {"error": "No se pudo leer la página del recurso: " + str(exc)[:160]}
         except Exception as exc:
             captura = esperar_descarga_si_inicio(exc)
             if captura:
-                return captura
+                return devolver_descarga(captura)
             if isinstance(exc, PlaywrightTimeoutError):
+                reset_after = True
                 return {
                     "error": "Moodle no terminó de abrir el recurso dentro del tiempo de espera.",
                     "timeout": True,
                 }
+            reset_after = True
             return {"error": "No se pudo abrir la actividad: " + str(exc)[:160]}
         finally:
             try:
                 page.remove_listener("download", on_download)
+            except Exception:
+                pass
+            if reset_after:
+                self.reset_audit_page()
+
+    def reset_audit_page(self):
+        """Cierra la pestaña de recursos para iniciar limpia la semana siguiente."""
+        page = self.audit_page
+        self.audit_page = None
+        if page is not None:
+            try:
+                if not page.is_closed():
+                    page.close()
             except Exception:
                 pass
 

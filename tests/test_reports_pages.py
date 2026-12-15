@@ -80,11 +80,18 @@ def test_reports_page_summarizes_and_lists_newest_first(client):
     assert 'href="/reporte-guardado/r2?descargar=1"' in html
 
 
-def test_history_lists_each_course(client):
+def test_history_redirects_to_reports(client):
+    respuesta = client.get("/historial", follow_redirects=False)
+
+    assert respuesta.status_code == 303
+    assert respuesta.headers["location"] == "/reportes"
+
+
+def test_history_still_shows_reports_after_redirect(client):
     html = client.get("/historial").text
 
-    assert html.count("<tr data-fila") == 4
-    assert "4 registros" in html
+    # Tras seguir la redirección se ve la página de Reportes.
+    assert "Reportes generados" in html
     assert "De otra persona" not in html
 
 

@@ -297,6 +297,7 @@
     var tabla = contenedor.querySelector("table");
     if (!tabla || !tabla.tBodies.length) return;
     var cuerpo = tabla.tBodies[0];
+    Array.prototype.slice.call(cuerpo.querySelectorAll("tr.fila-vacia")).forEach(function (fila) { fila.remove(); });
     var filas = Array.prototype.slice.call(cuerpo.querySelectorAll("tr[data-fila]"));
     var controles = contenedor.id
       ? Array.prototype.slice.call(document.querySelectorAll('[data-control-tabla="' + contenedor.id + '"]'))
@@ -390,8 +391,6 @@
       encabezado.setAttribute("aria-sort", direccion === "asc" ? "ascending" : "descending");
     }
 
-    if (!filas.length) return;
-
     controles.forEach(function (control) {
       var reiniciar = function () { pagina = 1; pintar(); };
       control.addEventListener("input", reiniciar);
@@ -429,6 +428,13 @@
     var inicial = tabla.querySelector("th[data-orden-inicial]");
     if (inicial) ordenar(inicial, inicial.getAttribute("data-orden-inicial") === "asc" ? "asc" : "desc");
     pintar();
+    if (window.MutationObserver) {
+      var observer = new MutationObserver(function () {
+        filas = Array.prototype.slice.call(cuerpo.querySelectorAll("tr[data-fila]"));
+        pintar();
+      });
+      observer.observe(cuerpo, { childList: true });
+    }
   }
 
   document.querySelectorAll("[data-tabla]").forEach(iniciarTabla);

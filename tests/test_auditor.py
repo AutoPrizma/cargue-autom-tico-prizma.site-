@@ -355,6 +355,123 @@ def test_auditoria_web_completa_muestra_dictamen(tmp_path):
     assert not os.path.exists(os.path.join(DATA_DIR, "auditorias"))
 
 
+def test_aviso_syllabus_muestra_el_dato_que_no_coincide():
+    from auto_prizma.api.routes.auditor import _pagina_resultado
+
+    resultado = {
+        "conteo": {"ok": 0, "alerta": 0, "faltante": 0, "fuera-de-alcance": 0},
+        "resultados": [],
+        "huerfanos": [],
+        "total_archivos": 1,
+        "total_auditables": 0,
+        "archivos_detalle": [],
+        "advertencias": [],
+        "syllabus": {
+            "ok": False,
+            "avisos": 1,
+            "nombre": "syllabus.docx",
+            "filas": [{
+                "ok": False,
+                "campo": "Unidades",
+                "detalle": "matriz: 1, 2 · syllabus: 1 · falta en el syllabus: Unidad 2",
+            }],
+        },
+    }
+
+    respuesta = _pagina_resultado(resultado, "matriz.csv")
+
+    assert "1 dato(s) para revisar:" in respuesta
+    assert "Unidades:" in respuesta
+    assert "falta en el syllabus: Unidad 2" in respuesta
+    assert "revisa las filas de la auditoría para el detalle" not in respuesta
+
+
+def test_syllabus_docx_con_temas_numerados_automaticos_en_tabla():
+    temas = [
+        "Conceptos y fundamentos de la unidad uno",
+        "Análisis de procesos de comunicación",
+        "Diversidad cultural en contextos sociales",
+        "Mediación intercultural y sus estrategias",
+    ]
+    cuerpo_tabla = (
+        "<w:tr><w:tc><w:p><w:r><w:t>Unidad 1: Fundamentos generales</w:t></w:r></w:p></w:tc>"
+        "<w:tc>" + "".join(
+            "<w:p><w:pPr><w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"1\"/>"
+            "</w:numPr></w:pPr><w:r><w:t>" + tema + "</w:t></w:r></w:p>"
+            for tema in temas
+        ) + "</w:tc></w:tr>"
+    )
+    documento = (
+        "<w:document xmlns:w=\"urn:word\"><w:body>"
+        "<w:p><w:r><w:t>Programa: Licenciatura</w:t></w:r></w:p>"
+        "<w:p><w:r><w:t>Número de semanas: 3</w:t></w:r></w:p>"
+        "<w:tbl>" + cuerpo_tabla + "</w:tbl>"
+        "</w:body></w:document>"
+    )
+    archivo = io.BytesIO()
+    with zipfile.ZipFile(archivo, "w") as docx:
+        docx.writestr("word/document.xml", documento)
+
+    texto, error = procesar.leer_syllabus(archivo.getvalue(), "syllabus.docx")
+
+    assert error is None
+    parsed = procesar.parse_syllabus(texto)
+    assert parsed["unidades"][0]["temas"] == temas
+
+    recursos = [{
+        "unidad": "Unidad 1: Fundamentos generales",
+        "tema": tema,
+        "semana": "Semana 3",
+    } for tema in temas]
+    auditoria = procesar.auditar_syllabus(texto, recursos)
+    fila_temas = next(fila for fila in auditoria["filas"] if fila["campo"] == "Temas")
+    assert fila_temas["ok"] is True
+    assert fila_temas["detalle"].startswith("4 de 4 de la matriz")
+
+
+def test_syllabus_docx_con_temas_enumerados_con_numero_en_el_texto():
+    temas = [
+        "Fundamentos, naturaleza jurídica y ámbito de aplicación de la propiedad horizontal",
+        "Constitución, reglamento, bienes privados y comunes, y coeficientes de copropiedad",
+        "Persona jurídica y órganos de dirección, administración y control",
+        "Derechos, obligaciones, expensas comunes y participación en las decisiones colectivas",
+    ]
+    filas_tabla = (
+        "<w:tr><w:tc><w:p><w:r><w:t>Bloques programáticos</w:t></w:r></w:p></w:tc>"
+        "<w:tc><w:p><w:r><w:t>Temas</w:t></w:r></w:p></w:tc></w:tr>"
+        "<w:tr><w:tc><w:p><w:r><w:t>Unidad 1. Régimen jurídico y organización "
+        "de la propiedad horizontal</w:t></w:r></w:p></w:tc><w:tc>"
+        + "".join(
+            "<w:p><w:r><w:t>" + str(indice) + ". " + tema
+            + "</w:t></w:r></w:p>"
+            for indice, tema in enumerate(temas, start=1)
+        )
+        + "</w:tc></w:tr>"
+    )
+    documento = (
+        "<w:document xmlns:w=\"urn:word\"><w:body><w:tbl>"
+        + filas_tabla + "</w:tbl></w:body></w:document>"
+    )
+    archivo = io.BytesIO()
+    with zipfile.ZipFile(archivo, "w") as docx:
+        docx.writestr("word/document.xml", documento)
+
+    texto, error = procesar.leer_syllabus(archivo.getvalue(), "syllabus.docx")
+
+    assert error is None
+    parsed = procesar.parse_syllabus(texto)
+    assert parsed["unidades"][0]["temas"] == temas
+
+    recursos = [{
+        "unidad": "Unidad 1: Régimen jurídico y organización de la propiedad horizontal",
+        "tema": tema,
+    } for tema in temas]
+    auditoria = procesar.auditar_syllabus(texto, recursos)
+    fila_temas = next(fila for fila in auditoria["filas"] if fila["campo"] == "Temas")
+    assert fila_temas["ok"] is True
+    assert fila_temas["detalle"].startswith("4 de 4 de la matriz")
+
+
 def test_auditoria_web_matriz_no_csv_se_explica():
     respuesta = _cliente().post(
         "/auditor",

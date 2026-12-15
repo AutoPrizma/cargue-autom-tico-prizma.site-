@@ -12,6 +12,8 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 
 from auto_prizma.core.application import app
 from auto_prizma.services.auth import _usuario_actual
+from auto_prizma.services.moodle_audit import active_moodle_audit
+from auto_prizma.services.moodle_audit import start_moodle_audit
 from auto_prizma.core.config import DATA_DIR, LOCAL_DATA_RETENTION_DAYS
 from auto_prizma.services.moodle_resources import (
     cancel_moodle_publish,
@@ -125,37 +127,85 @@ def moodle_reports(request: Request):
             kind_detail = str(int(summary.get("ok", 0) or 0)) + " completos de " + str(int(summary.get("total", 0) or 0))
             uploaded = already = None
             pending = int(summary.get("revisar", 0) or 0) + int(summary.get("falta", 0) or 0)
+            state_label = "Incompleta" if pending else "Completa"
+            state_tone = "badge-ambar" if pending else "badge-verde"
+            course_ref = str(report.get("courseName") or "").strip()
+            if not course_ref and report.get("courseId"):
+                course_ref = "Curso ID " + str(report["courseId"])
+            if not course_ref:
+                course_ref = "Nombre del curso no disponible"
         else:
             kind = "Cargue"
             kind_detail = ""
             uploaded = int(summary.get("uploaded", 0) or 0)
             already = int(summary.get("alreadyPresent", 0) or 0)
             pending = int(summary.get("notLoaded", 0) or 0) + int(summary.get("needsReview", 0) or 0) + int(summary.get("notProcessed", 0) or 0)
+            state_label = "Incompleto" if pending else "Completo"
+            state_tone = "badge-ambar" if pending else "badge-verde"
+            course_ref = ""
         state = "pendiente" if pending else "completo"
         report_summaries.append({"uploaded": uploaded or 0, "already": already or 0, "pending": pending})
         safe_filename = html.escape(filename, quote=True)
         links = (
             '<a class="boton chico" href="/moodle-reportes/' + safe_filename + '/ver">' + icon("ver") + 'Ver</a> '
             '<a class="boton secundario chico" href="/moodle-reportes/' + safe_filename + '?formato=csv">CSV</a> '
-            '<a class="boton secundario chico" href="/moodle-reportes/' + safe_filename + '?formato=json">JSON</a>'
+            '<a class="boton secundario chico" href="/moodle-reportes/' + safe_filename + '?formato=json">JSON</a> '
+            '<form class="reporte-borrar-form" method="post" action="/moodle-reportes/' + safe_filename
+            + '/eliminar" data-confirmar-borrado><button type="submit" class="boton peligro chico" '
+            'aria-label="Borrar reporte" title="Borrar reporte">Borrar</button></form>'
         )
         search_text = " ".join((filename, stamp, kind, str(uploaded or ""), str(already or ""), str(pending))).lower()
         rows.append(
             '<tr data-fila data-fecha="' + html.escape(stamp_iso, quote=True) + '" data-estado="' + state
             + '" data-busqueda="' + html.escape(search_text, quote=True) + '">'
             '<td class="celda-fecha" data-valor="' + html.escape(stamp_iso, quote=True) + '"><strong>'
-            + html.escape(stamp or filename) + '</strong><small>' + safe_filename + '</small></td>'
+            + (html.escape(course_ref) if filename.startswith("moodle-auditoria-") else html.escape(stamp or filename))
+            + '</strong><small>' + (html.escape(stamp or filename) if filename.startswith("moodle-auditoria-") else safe_filename)
+            + '</small></td>'
             '<td class="celda-tipo" data-valor="' + kind + '"><strong>' + kind + '</strong>'
             + ('<small>' + html.escape(kind_detail) + '</small>' if kind_detail else '') + '</td>'
             + _number_cell(uploaded) + _number_cell(already) + _number_cell(pending)
+            + '<td><span class="badge ' + state_tone + '">' + state_label + '</span></td>'
             + '<td class="celda-acciones">' + links + '</td></tr>'
+        )
+    active_audit = active_moodle_audit(_owner())
+    if active_audit:
+        live_summary = {
+            state: sum(1 for item in active_audit.get("results", []) if item.get("estado") == state)
+            for state in ("ok", "revisar", "falta")
+        }
+        live_summary["total"] = len(active_audit.get("results", []))
+        pending = live_summary["revisar"] + live_summary["falta"]
+        status = str(active_audit.get("status") or "auditing")
+        state = "pausado" if status == "paused" else "en-curso"
+        label = "Pausada" if status == "paused" else "En curso"
+        stamp_iso = str(active_audit.get("started_at") or "")
+        stamp = stamp_iso.replace("T", " ").replace("+00:00", " UTC")
+        job_id = html.escape(str(active_audit.get("id") or ""), quote=True)
+        progress = active_audit.get("progress") or {}
+        detail = str(progress.get("index", live_summary["total"])) + " de " + str(progress.get("total") or "? ") + " recursos"
+        course_ref = str(active_audit.get("course_name") or "").strip()
+        if not course_ref:
+            course_id = (active_audit.get("course_url", "").split("id=", 1)[1].split("&", 1)[0]
+                         if "id=" in active_audit.get("course_url", "") else "")
+            course_ref = "Curso ID " + course_id if course_id else "Curso Moodle"
+        links = '<a class="boton chico" href="/moodle-auditor-curso">' + icon("ver") + 'Ver auditoría</a>'
+        rows.insert(0,
+            '<tr data-fila data-fecha="' + html.escape(stamp_iso, quote=True) + '" data-estado="' + state
+            + '" data-busqueda="' + html.escape("Auditoría " + label + " " + detail, quote=True) + '">'
+            '<td class="celda-fecha"><strong>' + html.escape(course_ref) + '</strong><small>' + html.escape(stamp or "En curso") + '</small></td>'
+            '<td class="celda-tipo"><strong>Auditoría de curso</strong><small>' + str(live_summary["ok"]) + ' completos de '
+            + str(progress.get("total") or live_summary["total"]) + '</small></td>'
+            '<td data-valor="-1">—</td><td data-valor="-1">—</td><td data-valor="' + str(pending) + '">' + str(pending) + '</td>'
+            '<td><span class="badge ' + ("badge-gris" if status == "paused" else "badge-ambar") + '">' + label + '</span></td>'
+            '<td class="celda-acciones">' + links + '</td></tr>'
         )
     total = len(rows)
     uploaded_total = sum(item["uploaded"] for item in report_summaries)
     already_total = sum(item["already"] for item in report_summaries)
     pending_total = sum(item["pending"] for item in report_summaries)
     if not rows:
-        rows.append('<tr class="fila-vacia"><td colspan="6">Aún no hay reportes de Moodle.</td></tr>')
+        rows.append('<tr class="fila-vacia"><td colspan="7">Aún no hay reportes de Moodle.</td></tr>')
     plural = "" if total == 1 else "s"
     date_options = (
         '<option value="">Todas las fechas</option><option value="hoy">Hoy</option>'
@@ -170,7 +220,7 @@ def moodle_reports(request: Request):
         + '<input type="search" placeholder="Buscar reporte o fecha..." data-control-tabla="tabla-moodle-reportes" data-tipo="buscar"></label>'
         + '<label class="campo">' + icon("alerta-circulo")
         + '<select data-control-tabla="tabla-moodle-reportes" data-tipo="filtro" data-campo="estado" aria-label="Estado del reporte">'
-        + '<option value="">Todos los resultados</option><option value="completo">Sin pendientes</option><option value="pendiente">Con pendientes</option></select>'
+         + '<option value="">Todos los resultados</option><option value="completo">Completo</option><option value="pendiente">Incompleto</option><option value="en-curso">En curso</option><option value="pausado">Pausado</option></select>'
         + icon("chevron", "icono icono-chevron") + '</label>'
         + '<label class="campo">' + icon("calendario")
         + '<select data-control-tabla="tabla-moodle-reportes" data-tipo="fecha" aria-label="Filtrar por fecha">' + date_options + '</select>'
@@ -183,12 +233,12 @@ def moodle_reports(request: Request):
         + '</section>'
         + '<section class="panel tabla-panel" id="tabla-moodle-reportes" data-tabla data-unidad="reportes" data-por-pagina="10">'
         + '<div class="tabla-scroll"><table class="tabla"><thead><tr>'
-        + '<th data-orden="texto" data-orden-inicial="desc"><button type="button" class="orden">Fecha de generación' + icon("ordenar") + '</button></th>'
+         + '<th data-orden="fecha" data-orden-inicial="desc"><button type="button" class="orden">Curso / Fecha de generación' + icon("ordenar") + '</button></th>'
         + '<th data-orden="texto"><button type="button" class="orden">Tipo' + icon("ordenar") + '</button></th>'
         + '<th data-orden="numero"><button type="button" class="orden">Cargados' + icon("ordenar") + '</button></th>'
         + '<th data-orden="numero"><button type="button" class="orden">Ya estaban' + icon("ordenar") + '</button></th>'
-        + '<th data-orden="numero"><button type="button" class="orden">Pendientes / revisión' + icon("ordenar") + '</button></th>'
-        + '<th>Descargar</th></tr></thead><tbody>' + ''.join(rows) + '</tbody></table></div>'
+         + '<th data-orden="numero"><button type="button" class="orden">Pendientes / revisión' + icon("ordenar") + '</button></th>'
+         + '<th>Estado</th><th>Reporte</th></tr></thead><tbody>' + ''.join(rows) + '</tbody></table></div>'
         + '<div class="tabla-pie"><span data-tabla-resumen>' + ('Sin reportes todavía' if not total else f'Mostrando 1 – {min(10, total)} de {total} reportes') + '</span>'
         + '<div class="tabla-pie-derecha"><label><span class="sr-only">Filas por página</span><select data-tabla-tamano>'
         + '<option value="10" selected>10 por página</option><option value="25">25 por página</option><option value="50">50 por página</option>'
@@ -197,7 +247,10 @@ def moodle_reports(request: Request):
     return HTMLResponse(render_page(
         "Reportes de Moodle", body, active="moodle-reportes",
         page_css=".celda-tipo strong { display: block; color: var(--texto); font-weight: 600; }"
-        " .celda-tipo small { display: block; color: var(--muted); margin-top: 3px; }",
+        " .celda-tipo small { display: block; color: var(--muted); margin-top: 3px; }"
+        " .reporte-borrar-form { display: inline; margin: 0 0 0 4px; }"
+        " .reporte-borrar-form .boton { min-width: 62px; }",
+        page_js='''document.addEventListener("submit",function(event){var form=event.target.closest("form[data-confirmar-borrado]");if(form&&!window.confirm("¿Borrar este reporte y sus archivos CSV/JSON? Esta acción no se puede deshacer.")){event.preventDefault();}});''',
     ))
 
 
@@ -214,6 +267,36 @@ def moodle_saved_report(filename: str, request: Request, formato: str = "csv"):
         return JSONResponse({"error": "No se encontró el reporte Moodle."}, status_code=404)
     media_type = "text/csv" if formato == "csv" else "application/json"
     return FileResponse(path, media_type=media_type, filename=os.path.basename(path))
+
+
+@app.post("/moodle-reportes/{filename}/eliminar")
+def moodle_delete_saved_report(filename: str, request: Request):
+    """Borra solo los archivos del reporte Moodle elegido, dentro de la carpeta del dueño."""
+    if not _request_is_local(request):
+        return JSONResponse({"error": "Disponible solo desde la instancia local."}, status_code=403)
+    if not _is_report_filename(filename):
+        return JSONResponse({"error": "Reporte Moodle no válido."}, status_code=404)
+    report_dir = _moodle_report_dir()
+    stem = filename[:-5]
+    paths = [os.path.join(report_dir, stem + extension) for extension in (".json", ".csv")]
+    existing = [path for path in paths if os.path.lexists(path)]
+    if not existing:
+        return JSONResponse({"error": "No se encontró el reporte Moodle."}, status_code=404)
+    try:
+        for path in existing:
+            os.remove(path)
+    except OSError:
+        return HTMLResponse(
+            render_page(
+                "No se pudo borrar el reporte",
+                '<section class="panel panel-contenido"><h1>No se pudo borrar el reporte</h1>'
+                '<p>Verifica que los archivos no estén abiertos y vuelve a intentarlo.</p>'
+                '<p><a class="boton secundario" href="/moodle-reportes">Volver a reportes</a></p></section>',
+                active="moodle-reportes",
+            ),
+            status_code=500,
+        )
+    return RedirectResponse("/moodle-reportes", status_code=303)
 
 
 @app.get("/moodle-reportes/{filename}/ver", response_class=HTMLResponse)
@@ -246,6 +329,45 @@ def moodle_saved_report_view(filename: str, request: Request):
             status_code=404,
         )
     return HTMLResponse(render_moodle_saved_report(filename, report))
+
+
+@app.post("/moodle-reportes/{filename}/reintentar", response_class=HTMLResponse)
+def moodle_saved_report_retry(filename: str, request: Request, course_url: str = Form("")):
+    """Reintenta únicamente las filas Revisar de una auditoría guardada."""
+    if not _request_is_local(request):
+        return HTMLResponse("Disponible solo desde la instancia local.", status_code=403)
+    if not _is_report_filename(filename) or not filename.startswith("moodle-auditoria-"):
+        return HTMLResponse("Reporte de auditoría no válido.", status_code=404)
+    path = os.path.join(_moodle_report_dir(), filename)
+    try:
+        with open(path, encoding="utf-8") as stream:
+            report = json.load(stream)
+    except (OSError, ValueError):
+        return HTMLResponse("No se pudo leer el reporte para reintentar.", status_code=404)
+    if not isinstance(report, dict) or not any(
+        row.get("estado") == "revisar" for row in report.get("rows", [])
+    ):
+        return HTMLResponse("Este reporte no tiene recursos marcados Por revisar.", status_code=400)
+    course_id = str(report.get("courseId") or "").strip()
+    if course_id:
+        course_url = "https://prizma.americana.edu.co/course/view.php?id=" + course_id
+    if not course_url.strip():
+        return HTMLResponse("Escribe el enlace del curso para volver a abrir únicamente los recursos por revisar.", status_code=400)
+    try:
+        start_moodle_audit(
+            _owner(), course_url,
+            retry_report=report,
+            retry_report_filename=filename,
+        )
+    except ValueError as exc:
+        return HTMLResponse(render_page(
+            "No se pudo iniciar el reintento",
+            '<section class="panel panel-contenido"><h1>No se pudo iniciar el reintento</h1><p>'
+            + html.escape(str(exc)) + '</p><p><a class="boton secundario" href="/moodle-reportes/'
+            + html.escape(filename, quote=True) + '/ver">Volver al reporte</a></p></section>',
+            active="moodle-reportes",
+        ), status_code=409)
+    return RedirectResponse("/moodle-auditor-curso", status_code=303)
 
 
 @app.get("/moodle", response_class=HTMLResponse)

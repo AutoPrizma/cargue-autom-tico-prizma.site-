@@ -34,6 +34,49 @@ def test_matching_preserves_original_moodle_prefix_and_extension_rules():
     }
 
 
+def test_video_intro_and_closing_are_matched_as_embedded_audiovisual_files(tmp_path, monkeypatch):
+    monkeypatch.setattr(moodle_resources, "UPLOADS_DIR", str(tmp_path / "uploads"))
+    resources = io.BytesIO()
+    with zipfile.ZipFile(resources, "w") as archive:
+        archive.writestr("Video Intro.mp4", b"intro-video")
+        archive.writestr("Video cierre.webm", b"closing-video")
+    matrix = (
+        "Programa,Curso,Semana correspondiente,Unidad,Nombre del recurso,Categoría,Tipo de recurso,Enlace\n"
+        "P,C,Semana 1,Unidad 1,VIDEO INTRO,OVI,Video Intro,Video Intro\n"
+        "P,C,Semana 8,Unidad 3,VIDEO INTRO DE CIERRE,OVI,Video Cierre,Video Cierre\n"
+    ).encode("utf-8")
+    job = moodle_resources.create_moodle_preview(
+        "adminlocal", "matriz.csv", matrix, "recursos.zip", resources.getvalue(),
+        "https://prizma.americana.edu.co/course/view.php?id=42",
+    )
+    intro, closing = job["entries"]
+    assert intro["status"] == closing["status"] == "matched"
+    assert intro["destination"]["block"] == "audiovisual"
+    assert intro["destination"]["module"] == closing["destination"]["module"] == "file"
+    assert intro["path"].endswith("Video Intro.mp4")
+    assert closing["path"].endswith("Video cierre.webm")
+
+
+def test_missing_video_intro_can_be_attached_manually(tmp_path, monkeypatch):
+    monkeypatch.setattr(moodle_resources, "UPLOADS_DIR", str(tmp_path / "uploads"))
+    matrix = (
+        "Programa,Curso,Semana correspondiente,Unidad,Nombre del recurso,Categoría,Tipo de recurso,Enlace\n"
+        "P,C,Semana 1,Unidad 1,VIDEO INTRO,OVI,Video Intro,Video Intro\n"
+    ).encode("utf-8")
+    job = moodle_resources.create_moodle_preview(
+        "adminlocal", "matriz.csv", matrix, "recursos.zip", _zip_bytes(),
+        "https://prizma.americana.edu.co/course/view.php?id=42",
+    )
+    entry = job["entries"][0]
+    assert entry["status"] == "missing"
+    assert "video (MP4, WebM, MOV o M4V)" in _item(entry, 0, False)
+    with pytest.raises(ValueError, match="necesita un archivo video"):
+        moodle_resources.attach_manual_resource(job, entry["key"], "intro.pdf", b"%PDF")
+    attached = moodle_resources.attach_manual_resource(job, entry["key"], "intro.mp4", b"video")
+    assert attached["status"] == "matched"
+    assert moodle_resources.publishable_entries(job, [entry["key"]]) == [entry]
+
+
 def test_matches_matrix_infographic_to_h5p_file_with_h5p_name_prefix():
     row = {
         "category": "OVI",
@@ -167,7 +210,7 @@ def test_title_below_threshold_requires_manual_attachment(tmp_path, monkeypatch)
     assert moodle_resources.publishable_entries(job, [entry["key"]]) == [entry]
 
 
-def test_package_title_match_without_content_title_is_not_auto_approved(tmp_path, monkeypatch):
+def test_package_title_match_without_content_title_is_approved(tmp_path, monkeypatch):
     monkeypatch.setattr(moodle_resources, "UPLOADS_DIR", str(tmp_path / "uploads"))
     h5p_bytes = io.BytesIO()
     with zipfile.ZipFile(h5p_bytes, "w") as h5p:
@@ -190,7 +233,33 @@ def test_package_title_match_without_content_title_is_not_auto_approved(tmp_path
     )
     entry = job["entries"][0]
 
-    assert entry["h5p_preview"]["package_similarity"] == 1.0
+    assert entry["h5p_preview"]["status"] == "match"
+    assert entry["status"] == "matched"
+
+
+def test_no_content_title_and_no_matching_title_still_requires_review(tmp_path, monkeypatch):
+    monkeypatch.setattr(moodle_resources, "UPLOADS_DIR", str(tmp_path / "uploads"))
+    h5p_bytes = io.BytesIO()
+    with zipfile.ZipFile(h5p_bytes, "w") as h5p:
+        h5p.writestr("h5p.json", json.dumps({"title": "Actividad presupuesto"}))
+        h5p.writestr(
+            "content/content.json",
+            json.dumps({"metadata": {}, "chapters": [{"metadata": {"title": "Otro tema"}}]}),
+        )
+    resources = io.BytesIO()
+    with zipfile.ZipFile(resources, "w") as archive:
+        archive.writestr("Actividad presupuestos.h5p", h5p_bytes.getvalue())
+    matrix = (
+        "Programa,Curso,Semana correspondiente,Unidad,Nombre del recurso,Categoría,Tipo de recurso,Enlace\n"
+        "P,C,Semana 1,Unidad 1,Actividad presupuestos,OVI,Infografía,Infografía - Actividad presupuestos\n"
+    ).encode("utf-8")
+
+    job = moodle_resources.create_moodle_preview(
+        "adminlocal", "matriz.csv", matrix, "recursos.zip", resources.getvalue(),
+        "https://prizma.americana.edu.co/course/view.php?id=42",
+    )
+    entry = job["entries"][0]
+
     assert entry["h5p_preview"]["status"] == "no-cover"
     assert entry["status"] == "title-review"
     assert "no se detectó" in entry["h5p_preview"]["detail"].lower()

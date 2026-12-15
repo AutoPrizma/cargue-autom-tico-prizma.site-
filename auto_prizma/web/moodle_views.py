@@ -29,7 +29,7 @@ _CSS_MOODLE = """
 .moodle-label-file{display:grid!important;justify-items:center;gap:8px;padding:24px 14px;border:2px dashed var(--acento-borde);border-radius:12px;background:var(--panel-2);text-align:center;cursor:pointer;transition:border-color .15s,background .15s}.moodle-label-file.dragover,.moodle-label-file:hover{border-color:var(--acento);background:var(--acento-suave)}.moodle-label-file input{width:100%;font:inherit}.moodle-label-file strong{color:var(--acento-texto)}
 .moodle-label-file input[type=file]{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);clip-path:inset(50%);white-space:nowrap;border:0}.moodle-label-file:focus-within{outline:3px solid var(--foco);outline-offset:3px}.moodle-label-file-button{pointer-events:none}.moodle-label-file-name{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:12px}
 .moodle-label-info{padding:24px}.moodle-label-code-details{border:1px solid var(--borde);border-radius:10px;overflow:hidden}.moodle-label-code-details>summary{padding:10px 12px;cursor:pointer;color:var(--acento-texto);font-size:13px;font-weight:700}.moodle-label-code-details .moodle-label-code{display:block;width:calc(100% - 20px);margin:0 10px 10px;min-height:130px}.moodle-label-code-note{margin:0;color:var(--muted);font-size:12px;line-height:1.45}
-.moodle-label-cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}.moodle-label-card{display:grid;align-content:start;gap:10px;padding:16px;border:1px solid var(--borde);border-radius:12px;background:var(--panel-2);min-width:0}.moodle-label-card.activa{border-color:var(--acento);box-shadow:0 0 0 2px var(--acento-suave)}.moodle-label-card h3{margin:0;font-size:16px}.moodle-label-card p{margin:0;color:var(--muted);font-size:12px;line-height:1.45}.moodle-label-card>label:not(.moodle-label-file){display:grid;gap:7px;color:var(--texto-2);font-size:13px;font-weight:700}.moodle-label-card input[type=url]{width:100%;border:1px solid var(--borde-2);border-radius:9px;background:var(--panel);color:var(--texto);padding:10px;font:inherit}.moodle-label-card>.boton{justify-self:start}.moodle-label-preview{max-width:100%;max-height:240px;object-fit:contain;border:1px solid var(--borde);border-radius:8px;background:var(--panel-2)}
+.moodle-label-cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}.moodle-label-card{display:grid;align-content:start;gap:10px;padding:16px;border:1px solid var(--borde);border-radius:12px;background:var(--panel-2);min-width:0}.moodle-label-card.activa{border-color:var(--acento);box-shadow:0 0 0 2px var(--acento-suave)}.moodle-label-card h3{margin:0;font-size:16px}.moodle-label-card p{margin:0;color:var(--muted);font-size:12px;line-height:1.45}.moodle-label-card>label:not(.moodle-label-file){display:grid;gap:7px;color:var(--texto-2);font-size:13px;font-weight:700}.moodle-label-card input[type=url],.moodle-label-card textarea{width:100%;border:1px solid var(--borde-2);border-radius:9px;background:var(--panel);color:var(--texto);padding:10px;font:inherit}.moodle-label-card textarea{resize:vertical;line-height:1.5;font-weight:400}.moodle-label-card.misionvision{grid-column:1/-1}.moodle-label-card.misionvision textarea{min-height:260px;font-size:13px}.moodle-label-card>.boton{justify-self:start}.moodle-label-preview{max-width:100%;max-height:240px;object-fit:contain;border:1px solid var(--borde);border-radius:8px;background:var(--panel-2)}
 .moodle-run{display:grid;gap:18px}.moodle-progress-head{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px 20px;align-items:center}.moodle-run-title{display:flex;gap:14px;align-items:center}.moodle-run-title h1{margin:0 0 4px;font-size:24px;font-weight:800}.moodle-run-percent{color:var(--muted);font-size:14px}.moodle-run-percent strong{font-size:20px;color:var(--acento-texto)}.moodle-run-head progress{display:block;width:100%;height:12px;margin:20px 0 12px;accent-color:var(--acento)}.moodle-run-message{color:var(--acento-texto);font-size:14px;font-weight:600;line-height:1.45;overflow-wrap:anywhere}
 .moodle-run-numbers{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}.moodle-run-number{display:flex;align-items:center;gap:14px;padding:18px}.moodle-run-number span:not(.icono-tile){display:block;color:var(--muted);font-size:13px}.moodle-run-number strong{display:block;font-size:26px;font-weight:800;color:var(--texto)}
 .moodle-run-zone{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(260px,.75fr);gap:18px;align-items:start}.moodle-run-side{display:grid;gap:14px}.moodle-run-box{display:grid;gap:4px;padding:14px;border:1px solid var(--borde);border-radius:12px;background:var(--panel-2)}.moodle-run-box span{color:var(--muted);font-size:12px}.moodle-run-box strong{font-size:15px;overflow-wrap:anywhere}.moodle-run-box small{color:var(--texto-2);font-size:12px}.moodle-run-controls .boton{flex:1 1 auto}
@@ -47,10 +47,10 @@ _CSS_MOODLE = """
 # Estado de cada fila en la vista previa: (texto, badge, qué significa y qué hacer).
 _TEXT_STATUS = {
     "matched": ("Listo para publicar", "badge-verde", "Hay un único archivo en el ZIP con ese nombre y el tipo correcto. Se puede publicar."),
-    "missing": ("Falta el archivo", "badge-ambar", "No hay en el ZIP un archivo con ese nombre. Revisa que el nombre del archivo coincida con el de la matriz o agrégalo al ZIP."),
+    "missing": ("Falta el archivo", "badge-ambar", "No hay en el ZIP un archivo con ese nombre. Revisa que el nombre coincida con la matriz o adjunta el PDF, H5P o video que falta."),
     "ambiguous": ("Varios archivos posibles", "badge-rojo", "Más de un archivo del ZIP coincide con el nombre. Deja solo uno para que no se publique el equivocado."),
     "extension-mismatch": ("Tipo de archivo distinto", "badge-ambar", "Se encontró el archivo, pero con otra extensión (por ejemplo, un PDF donde la matriz pide un H5P)."),
-    "unsupported": ("Se publica a mano", "badge-gris", "Este tipo de recurso no tiene un destino automático en Moodle (por ejemplo, videos a cámara). Súbelo manualmente."),
+    "unsupported": ("Se publica a mano", "badge-gris", "Este tipo de recurso no tiene un destino automático en Moodle. Súbelo manualmente."),
     "title-review": ("Título H5P por revisar", "badge-ambar", "No se verificó una coincidencia exacta del título dentro del contenido. Adjunta manualmente el archivo correcto para habilitar esta fila."),
     "invalid-file": ("Archivo inválido", "badge-rojo", "El recurso está vacío, no se puede leer o el PDF no es válido. Corrige el archivo antes de publicarlo."),
 }
@@ -148,7 +148,11 @@ def _label_info_section():
         + '<label class="moodle-label-file" data-label-drop for="moodle-label-image-infografia">' + icon("subir") + '<strong>Arrastra la imagen aquí</strong><small>o haz clic para seleccionarla · máx. 5 MB</small><span class="boton secundario moodle-label-file-button">Seleccionar imagen</span><span class="moodle-label-file-name" data-label-filename>Ninguna imagen seleccionada</span><input id="moodle-label-image-infografia" data-label-image-kind="infografia" type="file" accept="image/png,image/jpeg,image/gif,image/webp"></label></article>'
         + '<article class="moodle-label-card" data-label-card="video"><h3>Videos</h3><p>Pega el enlace del video para insertarlo en el código fuente.</p>'
         + '<label for="moodle-label-video-url">Enlace del video<input id="moodle-label-video-url" type="url" placeholder="https://…" autocomplete="url"></label>'
-        + '<button class="boton secundario" id="moodle-label-generate-video" type="button">Generar HTML de video</button></article></div>'
+        + '<button class="boton secundario" id="moodle-label-generate-video" type="button">Generar HTML de video</button></article>'
+        + '<article class="moodle-label-card misionvision" data-label-card="misionvision"><h3>Misión y visión programa</h3>'
+        + '<p>Pega ambos textos juntos: primero la misión y después la visión, separados por una línea en blanco. No hace falta escribir los rótulos; el HTML solo se genera al pulsar el botón.</p>'
+        + '<label for="moodle-label-mission-vision">Texto de misión y visión<textarea id="moodle-label-mission-vision" rows="12">Misión\nFormar especialistas con dominio jurídico del ordenamiento territorial y de la actividad inmobiliaria, capaces de interpretar, diseñar y gestionar instrumentos de planeación, suelo, licenciamiento, contratación, financiación y solución de controversias. El programa articula investigación aplicada, sostenibilidad, innovación digital y trabajo interdisciplinario para aportar decisiones éticas, inclusivas y técnicamente sustentadas en entornos presenciales y virtuales.\n\nVisión\nEn 2035, la Especialización en Derecho Urbanístico e Inmobiliario será reconocida por la calidad de su formación aplicada, la pertinencia de sus soluciones para ciudades y territorios sostenibles y su capacidad de integrar derecho, información territorial, tecnologías digitales y gestión inmobiliaria. El programa fortalecerá su relación con entidades públicas, comunidades, firmas, curadurías, promotores y organizaciones del sector para generar conocimiento e impacto territorial responsable.</textarea></label>'
+        + '<button class="boton secundario" id="moodle-label-generate-misionvision" type="button">Generar HTML de misión y visión</button></article></div>'
         + '<p class="moodle-label-message" id="moodle-label-message" aria-live="polite">Elige una tarjeta: al cargar la imagen el código se genera automáticamente.</p>'
         + '<img class="moodle-label-preview" id="moodle-label-preview" alt="Vista previa de la imagen" hidden>'
         + '<div class="moodle-label-output"><h3>HTML generado</h3><p class="moodle-label-code-note">El código completo se copia con el botón. El <code>src</code> queda largo porque contiene la imagen.</p>'
@@ -162,9 +166,12 @@ _JS_LABEL_INFO = r"""
 (function(){
   var imageInputs=Array.prototype.slice.call(document.querySelectorAll('[data-label-image-kind]'));if(!imageInputs.length)return;
   var videoUrl=document.getElementById('moodle-label-video-url'),videoButton=document.getElementById('moodle-label-generate-video');
+  var missionVision=document.getElementById('moodle-label-mission-vision');
+  var missionVisionButton=document.getElementById('moodle-label-generate-misionvision');
   var output=document.getElementById('moodle-label-code'),preview=document.getElementById('moodle-label-preview');
   var message=document.getElementById('moodle-label-message'),copy=document.getElementById('moodle-label-copy'),download=document.getElementById('moodle-label-download');
   function escapeAttr(value){return value.replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
+  function escapeHtml(value){return value.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
   function template(type,src){
     if(type==='banner')return '<p><img class="img-fluid align-top" role="presentation" src="'+src+'" alt="" width="2780" height="386"></p>';
     if(type==='infografia')return '<p><img class="img-fluid align-top" style="display: block; margin-left: auto; margin-right: auto;" role="presentation" src="'+src+'" alt="" width="720" height="1015"></p>';
@@ -184,6 +191,7 @@ _JS_LABEL_INFO = r"""
     drop.addEventListener('drop',function(event){var file=event.dataTransfer&&event.dataTransfer.files&&event.dataTransfer.files[0];if(file)readImage(file,input,type);});
   });
   videoButton.addEventListener('click',function(){activate('video');var value=videoUrl.value.trim(),valid=false;try{var parsed=new URL(value);valid=parsed.protocol==='https:'||parsed.protocol==='http:';}catch(_){}if(!valid){setOutput('','Pega un enlace HTTP o HTTPS del video.','');return;}setOutput(template('video',escapeAttr(value)),'HTML de video listo para copiar.','');});
+  missionVisionButton.addEventListener('click',function(){activate('misionvision');var raw=missionVision.value.trim(),match=raw.match(/(?:^|\n)\s*Misi[oó]n\s*:?\s*([\s\S]*?)\s*\n+\s*Visi[oó]n\s*:?\s*([\s\S]+)$/i),mision='',vision='';if(match){mision=match[1].trim();vision=match[2].trim();}else{var bloques=raw.split(/\n\s*\n+/).map(function(texto){return texto.trim();}).filter(Boolean);if(bloques.length>=2){mision=bloques.shift();vision=bloques.join('\n\n');}}if(!mision||!vision){setOutput('','Pega primero la misión y después la visión, separadas por una línea en blanco.','');return;}var code='<div class="misionvision"><span class="negrita">Misión</span><br>'+escapeHtml(mision)+'<br><span class="negrita">Visión</span><br>'+escapeHtml(vision)+'</div>';setOutput(code,'HTML de misión y visión listo para copiar.','');});
   copy.addEventListener('click',async function(){try{await navigator.clipboard.writeText(output.value);message.textContent='HTML copiado.';}catch(_){output.focus();output.select();document.execCommand('copy');message.textContent='HTML copiado.';}});
   download.addEventListener('click',function(){var blob=new Blob([output.value],{type:'text/html;charset=utf-8'});var url=URL.createObjectURL(blob);var a=document.createElement('a');a.href=url;a.download='etiqueta-moodle.html';a.click();URL.revokeObjectURL(url);});
   setOutput('','Elige una tarjeta: al cargar la imagen el código se genera automáticamente.','');
@@ -313,10 +321,11 @@ def _item(entry, order, locked):
         )
     manual_markup = ""
     destination = entry.get("destination") or {}
-    if status != "matched" and destination.get("extension") in {".pdf", ".h5p"}:
-        extension = destination["extension"]
+    if status != "matched" and destination.get("extension") in {".pdf", ".h5p", "video"}:
+        extension = ".mp4,.webm,.mov,.m4v" if destination["extension"] == "video" else destination["extension"]
+        file_label = "video (MP4, WebM, MOV o M4V)" if destination["extension"] == "video" else extension
         manual_markup = (
-            '<span class="moodle-manual-upload"><label>Adjuntar archivo para esta fila '
+            '<span class="moodle-manual-upload"><label>Adjuntar ' + file_label + ' para esta fila '
             '<input type="file" accept="' + extension + '" data-manual-resource data-entry-key="'
             + _e(entry.get("key")) + '"></label><button type="button" class="boton secundario pequeno" data-manual-attach>'
             'Usar este archivo</button></span>'
@@ -819,7 +828,7 @@ def render_moodle_labels_page(*, local=True):
         content = (
             '<div class="moodle-page"><header class="moodle-heading"><div class="icono-tile">'
             + icon("codigo") + '</div><div><h1>Información de etiquetas</h1>'
-            + '<p>Prepara el HTML de banners, infografías y videos para usarlo en las etiquetas del curso.</p></div></header>'
+            + '<p>Prepara el HTML de banners, infografías, videos y misión y visión para usarlo en las etiquetas del curso.</p></div></header>'
             + _label_info_section() + '</div>'
         )
     else:

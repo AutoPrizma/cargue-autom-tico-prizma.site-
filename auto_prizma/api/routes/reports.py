@@ -5,6 +5,7 @@ from fastapi.responses import (
     HTMLResponse,
     JSONResponse,
     FileResponse,
+    RedirectResponse,
 )
 from auto_prizma.automation.prizma.engine import normalizar_texto
 import os
@@ -270,66 +271,13 @@ def _pagina_reportes(registros):
     return render_page("Reportes", contenido, active="reportes", page_css=_CSS_REGISTROS)
 
 
-def _pagina_historial(registros):
-    filas = []
-    programas = set()
-
-    for registro in registros:
-        fecha = _fecha_local(registro.get("fecha_iso"))
-        fecha_texto, hora = _formatear_fecha_hora(registro.get("fecha_iso"))
-        registro_id = _e(registro.get("id"))
-        fecha_iso = fecha.isoformat() if fecha else ""
-
-        for item in _cursos(registro):
-            curso = _texto(item, "curso", "Curso sin nombre")
-            programa = _texto(item, "programa", "Programa sin nombre")
-            programas.add(programa)
-            filas.append(
-                '<tr data-fila data-busqueda="' + _e(f"{curso} {programa}".lower()) + '" data-programa="'
-                + _e(programa) + '" data-fecha="' + fecha_iso + '">'
-                '<td class="celda-fecha" data-valor="' + fecha_iso + '"><div class="celda-nombre">'
-                '<span class="icono-tile chico">' + icon("historial") + "</span><div><strong>"
-                + html.escape(fecha_texto) + "</strong><small>" + html.escape(hora) + "</small></div></div></td>"
-                '<td data-valor="' + _e(curso.lower()) + '" class="celda-fuerte">' + html.escape(curso) + "</td>"
-                '<td data-valor="' + _e(programa.lower()) + '"><span class="badge-programa">' + html.escape(programa) + "</span></td>"
-                '<td class="celda-acciones"><a class="boton secundario chico" href="/reporte-guardado/' + registro_id + '">'
-                + icon("ver") + "Ver reporte</a></td></tr>"
-            )
-
-    total = len(filas)
-    if not filas:
-        filas.append('<tr class="fila-vacia"><td colspan="4">Todavía no hay cargues registrados.</td></tr>')
-
-    plural = "" if total == 1 else "s"
-    contenido = (
-        _encabezado(
-            "historial",
-            "Historial de cargues",
-            "Consulta los cursos procesados anteriormente y accede a su reporte correspondiente.",
-            '<span class="chip grande">' + icon("historial") + f"{total} registro{plural}</span>",
-        )
-        + '<div class="panel herramientas dos">'
-        '<label class="campo">' + icon("buscar") + '<span class="sr-only">Buscar</span>'
-        '<input type="search" placeholder="Buscar curso o programa..." '
-        'data-control-tabla="tabla-historial" data-tipo="buscar"></label>'
-        + _selector("tabla-historial", "filtro", "filtro", "Programa", _opciones("Todos los programas", programas), "programa")
-        + _selector("tabla-historial", "calendario", "fecha", "Fecha", _OPCIONES_FECHA)
-        + "</div>"
-        '<section class="panel tabla-panel" id="tabla-historial" data-tabla data-unidad="registros" data-por-pagina="10">'
-        '<div class="tabla-scroll"><table class="tabla"><thead><tr>'
-        + _encabezado_orden("Fecha y hora", "fecha", "desc")
-        + _encabezado_orden("Curso")
-        + _encabezado_orden("Programa")
-        + "<th>Reporte</th></tr></thead><tbody>" + "".join(filas) + "</tbody></table></div>"
-        + _pie_tabla(total, "registros")
-        + "</section>"
-    )
-    return render_page("Historial", contenido, active="historial", page_css=_CSS_REGISTROS)
-
-
 @app.get("/historial", response_class=HTMLResponse)
 def historial_cargues():
-    return HTMLResponse(_pagina_historial(_mas_recientes_primero(_historial_del_usuario())))
+    """Redirige a /reportes: la pestaña Historial se fusionó en Reportes.
+
+    Se conserva la ruta para no romper enlaces guardados o favoritos.
+    """
+    return RedirectResponse(url="/reportes", status_code=303)
 
 
 @app.get("/reportes", response_class=HTMLResponse)

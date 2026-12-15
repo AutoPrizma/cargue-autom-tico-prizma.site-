@@ -124,6 +124,10 @@ def test_iniciar_deja_reporte_descargable(monkeypatch, tmp_path):
     assert "Auditoría del curso terminada" in pagina.text
     assert "Lectura guía" in pagina.text
     assert "Descargar CSV" in pagina.text
+    assert 'id="tabla-auditoria-curso" data-tabla' in pagina.text
+    assert 'data-tabla-tamano' in pagina.text
+    assert 'data-tabla-paginas aria-label="Páginas de recursos"' in pagina.text
+    assert 'data-fila data-estado="ok"' in pagina.text
     # Terminada: la página no vuelve a consultar el estado (antes recargaba sin fin).
     assert 'data-finished="1"' in pagina.text
     assert "if(root.getAttribute('data-finished')!=='1')poll();" in pagina.text
@@ -187,6 +191,8 @@ def test_cancelar_trabajo_en_curso(monkeypatch, tmp_path):
     # En curso: la página sigue consultando el estado para pintar el avance.
     en_curso = _cliente().get("/moodle-auditor-curso")
     assert 'data-finished="0"' in en_curso.text
+    assert 'data-auditoria-control="pausar"' in en_curso.text
+    assert 'data-auditoria-control="cancelar"' in en_curso.text
 
     cancelado =_cliente().post("/moodle-auditor-curso/" + trabajo["id"] + "/cancelar")
     assert cancelado.status_code == 200
@@ -194,6 +200,62 @@ def test_cancelar_trabajo_en_curso(monkeypatch, tmp_path):
 
     otra_vez = _cliente().post("/moodle-auditor-curso/" + trabajo["id"] + "/cancelar")
     assert otra_vez.status_code == 200
+
+
+def test_pausar_y_reanudar_trabajo_en_curso(monkeypatch, tmp_path):
+    _aislar(monkeypatch, tmp_path, sincrono=False)
+    _cliente().post("/moodle-auditor-curso/iniciar", data={"course_url": CURSO})
+    trabajo = next(iter(moodle_audit.MOODLE_AUDIT_JOBS.values()))
+
+    pausado = _cliente().post(
+        "/moodle-auditor-curso/" + trabajo["id"] + "/pausar"
+    )
+    assert pausado.status_code == 200
+    assert pausado.json()["pause_requested"] is True
+    assert trabajo["resume_event"].is_set() is False
+
+    reanudado = _cliente().post(
+        "/moodle-auditor-curso/" + trabajo["id"] + "/reanudar?reintentar_fallido=true"
+    )
+    assert reanudado.status_code == 200
+    assert reanudado.json()["pause_requested"] is False
+    assert trabajo["resume_event"].is_set() is True
+    assert trabajo["retry_last_failed_requested"] is True
+
+
+def test_fallo_al_guardar_reporte_no_deja_trabajo_en_curso(monkeypatch, tmp_path):
+    _aislar(monkeypatch, tmp_path)
+
+    def falla_reporte(*_args, **_kwargs):
+        raise OSError("disco no disponible")
+
+    monkeypatch.setattr(moodle_audit, "write_moodle_audit_report", falla_reporte)
+    respuesta = _cliente().post(
+        "/moodle-auditor-curso/iniciar",
+        data={"course_url": CURSO},
+        follow_redirects=False,
+    )
+
+    assert respuesta.status_code == 303
+    trabajo = next(iter(moodle_audit.MOODLE_AUDIT_JOBS.values()))
+    assert trabajo["finished"] is True
+    assert trabajo["status"] == "error"
+    assert "no se pudo guardar el reporte" in trabajo["message"]
+
+    pagina = _cliente().get("/moodle-auditor-curso")
+    assert 'data-finished="1"' in pagina.text
+    assert "Auditoría en curso" not in pagina.text
+
+
+def test_polling_con_fallos_se_detiene_y_ofrece_reintento_manual(monkeypatch, tmp_path):
+    _aislar(monkeypatch, tmp_path, sincrono=False)
+    _cliente().post("/moodle-auditor-curso/iniciar", data={"course_url": CURSO})
+
+    pagina = _cliente().get("/moodle-auditor-curso")
+
+    assert "MAX_POLL_FAILURES=5" in pagina.text
+    assert "showPollFailure()" in pagina.text
+    assert "Reintentar consulta" in pagina.text
 
 
 def test_estado_y_reporte_se_aislan_por_persona(monkeypatch, tmp_path):

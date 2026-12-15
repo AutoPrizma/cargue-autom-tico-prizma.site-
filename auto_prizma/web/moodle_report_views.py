@@ -36,6 +36,13 @@ _CSS_REPORT_VIEW = """
 .reporte-vista .encabezado { margin: 0; }
 .reporte-vista .tabla-panel { padding: 22px 24px; }
 .reporte-vista .herramientas { margin: 0; }
+.auditoria-estado-reporte { padding: 16px 20px; }
+.auditoria-estado-reporte p { margin: 6px 0 0; color: var(--muted); }
+.reintento-reporte { padding: 18px 22px; display: flex; justify-content: space-between; align-items: end; gap: 18px; flex-wrap: wrap; }
+.reintento-reporte h2 { margin: 0 0 5px; font-size: 16px; }
+.reintento-reporte p { margin: 0; color: var(--muted); font-size: 13px; }
+.reintento-reporte form { display: flex; align-items: end; gap: 10px; flex-wrap: wrap; }
+.reintento-reporte .campo { min-width: min(420px, 75vw); }
 .reporte-vista .celda-sub { display: block; color: var(--muted); font-size: 11.5px; margin-top: 3px; }
 .reporte-detalle { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; min-width: 200px; max-width: 380px; }
 .reporte-detalle details { margin-top: 6px; }
@@ -90,11 +97,12 @@ def _tools(table_id, status_options, weeks):
     )
 
 
-def _table(table_id, headers, rows_html, empty_text):
+def _table(table_id, headers, rows_html, empty_text, title="", description=""):
     columns = len(headers)
     return (
         '<section class="panel tabla-panel" id="' + table_id + '" data-tabla data-unidad="recursos" data-por-pagina="25">'
-        '<div class="tabla-scroll"><table class="tabla"><thead><tr>'
+        + ('<div class="tabla-cabecera"><div><h2>' + _e(title) + '</h2><p>' + _e(description) + '</p></div></div>' if title else "")
+        + '<div class="tabla-scroll"><table class="tabla"><thead><tr>'
         + "".join("<th>" + _e(header) + "</th>" for header in headers)
         + "</tr></thead><tbody>"
         + (rows_html or '<tr class="fila-vacia"><td colspan="' + str(columns) + '">' + _e(empty_text) + "</td></tr>")
@@ -146,8 +154,20 @@ def _audit_body(report, table_id):
         )
     headers = ("Semana", "Recurso", "Tipo", "Estado", "Renderiza", "Título interno",
                "Coincide con actividad", "Nombre en matriz", "Comparación matriz", "Detalle")
+    summary = report.get("summary") or {}
+    pending = int(summary.get("revisar", 0) or 0) + int(summary.get("falta", 0) or 0)
+    stopped = str(report.get("stoppedReason") or "")
+    state_text = "Incompleta" if pending or stopped else "Completa"
+    state_detail = (
+        str(pending) + " recursos requieren revisión o faltan."
+        if pending else stopped or "Todos los recursos auditables quedaron completos."
+    )
+    state_tone = "badge-ambar" if pending or stopped else "badge-verde"
     return (
-        _resumen_tarjetas(report.get("summary") or {})
+        '<section class="panel auditoria-estado-reporte"><strong>Estado de la auditoría: '
+        + '<span class="badge ' + state_tone + '">' + state_text + '</span></strong><p>'
+        + _e(state_detail) + '</p></section>'
+        + _resumen_tarjetas(report.get("summary") or {})
         + _tools(table_id, _options(_AUDIT_FILTER, "Todos los estados"), _weeks(rows, "semana"))
         + _table(table_id, headers, "".join(rows_html), "El reporte no tiene filas.")
     )
@@ -187,16 +207,19 @@ def _upload_body(report, table_id):
     labels_html = ""
     if labels:
         labels_html = (
-            '<section class="panel tabla-panel"><div class="tabla-cabecera"><div><h2>Etiquetas sin uso</h2>'
-            "<p>Etiquetas de bloque que la matriz no usa en cada semana.</p></div></div>"
-            '<div class="tabla-scroll"><table class="tabla"><thead><tr><th>Semana</th><th>Etiqueta</th>'
-            "<th>Resultado</th><th>Detalle</th></tr></thead><tbody>"
-            + "".join(
-                "<tr><td>" + _e(item.get("week")) + "</td><td>" + _e(item.get("label")) + "</td><td>"
+            _table(
+                "tabla-etiquetas-sin-uso",
+                ("Semana", "Etiqueta", "Resultado", "Detalle"),
+                "".join(
+                _row_attrs(item.get("status"), item.get("week"), item.get("label"), item.get("detail"))
+                + "<td>" + _e(item.get("week")) + "</td><td>" + _e(item.get("label")) + "</td><td>"
                 + _e(item.get("status")) + '</td><td class="reporte-detalle">' + _e(item.get("detail")) + "</td></tr>"
                 for item in labels
+                ),
+                "No hay etiquetas sin uso.",
+                "Etiquetas sin uso",
+                "Etiquetas de bloque que la matriz no usa en cada semana.",
             )
-            + "</tbody></table></div></section>"
         )
     return (
         tiles
@@ -214,6 +237,24 @@ def render_moodle_saved_report(filename, report):
     stopped = str(report.get("stoppedReason") or "")
     title = "Reporte de auditoría" if is_audit else "Reporte de cargue"
     safe_filename = _e(filename)
+    retry_panel = ""
+    review_count = sum(1 for row in report.get("rows", []) if row.get("estado") == "revisar") if is_audit else 0
+    if review_count:
+        course_id = str(report.get("courseId") or "").strip()
+        retry_panel = (
+            '<section class="panel reintento-reporte"><div><h2>¿Persisten recursos por revisar?</h2>'
+            '<p>Se volverán a abrir solo las ' + str(review_count)
+            + ' filas <strong>Por revisar</strong>. El resto del reporte no se vuelve a auditar.</p></div>'
+            '<form method="post" action="/moodle-reportes/' + safe_filename + '/reintentar">'
+            + (
+                '<input type="hidden" name="course_url" value="https://prizma.americana.edu.co/course/view.php?id="'
+                + _e(course_id) + '">'
+                if course_id else
+                '<label class="campo">Enlace del curso<input type="url" name="course_url" '
+                'placeholder="https://prizma.americana.edu.co/course/view.php?id=..." required></label>'
+            )
+            + '<button type="submit" class="boton">Reintentar solo los Por revisar</button></form></section>'
+        )
     header = (
         '<header class="encabezado"><div class="encabezado-titulo"><span class="icono-tile grande">'
         + icon("documento") + "</span><div><h1>" + title + "</h1><p>"
@@ -230,7 +271,7 @@ def render_moodle_saved_report(filename, report):
     body = _audit_body(report, table_id) if is_audit else _upload_body(report, table_id)
     return render_page(
         title,
-        '<div class="reporte-vista">' + header + body + "</div>",
+        '<div class="reporte-vista">' + header + retry_panel + body + "</div>",
         active="moodle-reportes",
         page_css=(_CSS_AUDITORIA if is_audit else _CSS_MOODLE) + _CSS_REPORT_VIEW,
     )

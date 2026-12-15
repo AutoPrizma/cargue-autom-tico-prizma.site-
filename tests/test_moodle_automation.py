@@ -1,5 +1,6 @@
 from unittest.mock import Mock, patch
 
+from auto_prizma.automation.moodle import client as cliente_moodle
 from auto_prizma.automation.moodle.client import MoodleClient
 
 
@@ -351,7 +352,7 @@ def test_login_wait_does_not_depend_on_spanish_course_label():
     client._wait_for_manual_login()
 
 
-def test_auditoria_captura_descarga_directa_y_reutiliza_la_pestana(tmp_path):
+def test_auditoria_captura_descarga_directa_y_descarta_la_pestana_de_descarga(tmp_path):
     pdf = tmp_path / "guia.pdf"
     pdf.write_bytes(b"%PDF-1.4 test")
 
@@ -365,9 +366,13 @@ def test_auditoria_captura_descarga_directa_y_reutiliza_la_pestana(tmp_path):
         def __init__(self):
             self.handlers = {}
             self.goto_count = 0
+            self.closed = False
 
         def is_closed(self):
-            return False
+            return self.closed
+
+        def close(self):
+            self.closed = True
 
         def on(self, name, callback):
             self.handlers[name] = callback
@@ -378,8 +383,6 @@ def test_auditoria_captura_descarga_directa_y_reutiliza_la_pestana(tmp_path):
 
         def goto(self, *_args, **_kwargs):
             self.goto_count += 1
-            if self.goto_count > 1:
-                self.handlers["download"](Download())
             raise RuntimeError("Download is starting")
 
         def wait_for_event(self, event, timeout):
@@ -391,12 +394,12 @@ def test_auditoria_captura_descarga_directa_y_reutiliza_la_pestana(tmp_path):
 
     class Context:
         def __init__(self):
-            self.page = Page()
-            self.created = 0
+            self.pages = []
 
         def new_page(self):
-            self.created += 1
-            return self.page
+            page = Page()
+            self.pages.append(page)
+            return page
 
     context = Context()
     client = MoodleClient(context, object())
@@ -407,4 +410,125 @@ def test_auditoria_captura_descarga_directa_y_reutiliza_la_pestana(tmp_path):
     assert primero["download"]["filename"] == "guia.pdf"
     assert primero["download"]["bytes"] == b"%PDF-1.4 test"
     assert segundo["download"]["bytes"] == b"%PDF-1.4 test"
-    assert context.created == 1
+    assert len(context.pages) == 2
+    assert context.pages[0].closed is True
+
+
+def test_auditoria_reintenta_navegacion_h5p_abortada():
+    class Page:
+        def __init__(self, fail_first=False):
+            self.handlers = {}
+            self.goto_count = 0
+            self.waits = []
+            self.closed = False
+            self.fail_first = fail_first
+
+        def is_closed(self):
+            return self.closed
+
+        def close(self):
+            self.closed = True
+
+        def on(self, name, callback):
+            self.handlers[name] = callback
+
+        def remove_listener(self, name, _callback):
+            self.handlers.pop(name, None)
+
+        def goto(self, *_args, **_kwargs):
+            self.goto_count += 1
+            if self.fail_first and self.goto_count == 1:
+                raise RuntimeError("net::ERR_ABORTED; navigating to H5P")
+
+        def wait_for_timeout(self, milliseconds):
+            self.waits.append(milliseconds)
+
+        def wait_for_load_state(self, *_args, **_kwargs):
+            pass
+
+        def wait_for_function(self, *_args, **_kwargs):
+            pass
+
+        def evaluate(self, _script):
+            return {"title": "Recurso H5P", "rendered": True}
+
+    class Context:
+        def __init__(self):
+            self.pages = []
+
+        def new_page(self):
+            page = Page(fail_first=not self.pages)
+            self.pages.append(page)
+            return page
+
+    context = Context()
+    client = MoodleClient(context, object())
+    client._cancel_requested = lambda: False
+
+    result = client.audit_activity("https://moodle/mod/hvp/view.php?id=123")
+
+    assert result["title"] == "Recurso H5P"
+    assert len(context.pages) == 2
+    assert context.pages[0].closed is True
+    assert client.audit_page.goto_count == 1
+    assert 2_000 in client.audit_page.waits
+
+
+def test_auditoria_reintenta_si_playwright_agota_tiempo_de_navegacion():
+    class Page:
+        def __init__(self, fail_first=False):
+            self.handlers = {}
+            self.goto_count = 0
+            self.waits = []
+            self.closed = False
+            self.fail_first = fail_first
+
+        def is_closed(self):
+            return self.closed
+
+        def close(self):
+            self.closed = True
+
+        def on(self, name, callback):
+            self.handlers[name] = callback
+
+        def remove_listener(self, name, _callback):
+            self.handlers.pop(name, None)
+
+        def goto(self, *_args, **_kwargs):
+            self.goto_count += 1
+            if self.fail_first and self.goto_count == 1:
+                raise cliente_moodle.PlaywrightTimeoutError("navigation timeout")
+
+        def wait_for_timeout(self, milliseconds):
+            self.waits.append(milliseconds)
+
+        def wait_for_load_state(self, *_args, **_kwargs):
+            pass
+
+        def wait_for_function(self, *_args, **_kwargs):
+            pass
+
+        def evaluate(self, _script):
+            return {"title": "Recurso", "rendered": True}
+
+    class Context:
+        def __init__(self):
+            self.pages = []
+
+        def new_page(self):
+            page = Page(fail_first=not self.pages)
+            self.pages.append(page)
+            return page
+
+    context = Context()
+    client = MoodleClient(context, object())
+    client._cancel_requested = lambda: False
+
+    result = client.audit_activity("https://moodle/mod/resource/view.php?id=123")
+
+    assert result["title"] == "Recurso"
+    assert len(context.pages) == 2
+    assert context.pages[0].closed is True
+    assert client.audit_page.goto_count == 1
+    assert 2_000 in client.audit_page.waits

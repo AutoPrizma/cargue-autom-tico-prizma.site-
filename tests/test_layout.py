@@ -20,7 +20,7 @@ def _session_client(host="127.0.0.1"):
 
 @pytest.mark.parametrize(
     "ruta",
-    ["/", "/matrices-favoritas", "/prizma", "/automatizaciones-n8n", "/tests", "/moodle", "/moodle-reportes", "/cargue-actual", "/historial", "/reportes", "/auditor", "/cursos"],
+    ["/", "/matrices-favoritas", "/prizma", "/automatizaciones-n8n", "/tests", "/moodle", "/moodle-reportes", "/cargue-actual", "/reportes", "/auditor", "/cursos"],
 )
 def test_every_page_uses_the_common_frame(ruta, monkeypatch):
     if ruta in {"/moodle", "/moodle-reportes"}:
@@ -200,7 +200,7 @@ def test_prizma_workspace_tabs_are_in_requested_order():
     match = re.search(r'<nav class="workspace-tabs" aria-label="Herramientas PRIZMA">(.*?)</nav>', page)
     assert match
     tabs = match.group(1)
-    expected = ["/auditor", "/prizma", "/tests", "/auditor-curso", "/cursos", "/cargue-actual", "/historial", "/reportes"]
+    expected = ["/auditor", "/prizma", "/tests", "/auditor-curso", "/cursos", "/cargue-actual", "/reportes"]
     positions = [tabs.index('href="' + path + '"') for path in expected]
     assert positions == sorted(positions)
 
@@ -210,6 +210,7 @@ def test_moodle_has_separate_report_tab_and_empty_reports_state(monkeypatch):
         "auto_prizma.api.routes.moodle_resources._request_is_local",
         lambda _request: True,
     )
+    monkeypatch.setattr("auto_prizma.api.routes.moodle_resources.active_moodle_audit", lambda _owner: None)
     html = _session_client().get("/moodle-reportes").text
 
     assert "Reportes de Moodle" in html
@@ -226,6 +227,7 @@ def test_moodle_has_separate_report_tab_and_empty_reports_state(monkeypatch):
 
 def test_moodle_reports_populates_shared_summary_and_table(monkeypatch, tmp_path):
     monkeypatch.setattr("auto_prizma.api.routes.moodle_resources._request_is_local", lambda _request: True)
+    monkeypatch.setattr("auto_prizma.api.routes.moodle_resources.active_moodle_audit", lambda _owner: None)
     monkeypatch.setattr("auto_prizma.api.routes.moodle_resources._moodle_report_dir", lambda: str(tmp_path))
     (tmp_path / "moodle-cargue-20261028T120000Z-a1b2c3d4.json").write_text(
         json.dumps({
@@ -248,11 +250,14 @@ def test_moodle_reports_populates_shared_summary_and_table(monkeypatch, tmp_path
 def test_moodle_reports_lists_course_audits_and_allows_download(monkeypatch, tmp_path):
     """Las auditorías de curso Moodle se guardan junto a los cargues y deben verse en Reportes."""
     monkeypatch.setattr("auto_prizma.api.routes.moodle_resources._request_is_local", lambda _request: True)
+    monkeypatch.setattr("auto_prizma.api.routes.moodle_resources.active_moodle_audit", lambda _owner: None)
     monkeypatch.setattr("auto_prizma.api.routes.moodle_resources._moodle_report_dir", lambda: str(tmp_path))
     stem = "moodle-auditoria-20261105T144537Z-fed85e83"
     (tmp_path / (stem + ".json")).write_text(
         json.dumps({
             "createdAt": "2026-11-05T14:45:37+00:00",
+            "courseName": "Curso de prueba Moodle",
+            "courseId": "912",
             "summary": {"ok": 60, "revisar": 0, "falta": 27, "total": 87},
             "rows": [],
         }),
@@ -263,13 +268,42 @@ def test_moodle_reports_lists_course_audits_and_allows_download(monkeypatch, tmp
     page = _session_client().get("/moodle-reportes").text
     assert "1 reporte" in page
     assert "<strong>Auditoría</strong><small>60 completos de 87</small>" in page
+    assert "Curso de prueba Moodle" in page
+    assert '<strong>Curso de prueba Moodle</strong><small>2026-11-05 14:45:37 UTC</small>' in page
     assert ">27</strong><span>Pendientes / revisión</span>" in page
+    assert 'class="badge badge-ambar">Incompleta</span>' in page
     assert ">0</strong><span>Recursos cargados</span>" in page
     assert 'href="/moodle-reportes/' + stem + '.json?formato=csv"' in page
+    assert 'action="/moodle-reportes/' + stem + '.json/eliminar"' in page
+    assert 'data-confirmar-borrado' in page
 
     descarga = _session_client().get("/moodle-reportes/" + stem + ".json?formato=csv")
     assert descarga.status_code == 200
     assert "semana,actividad" in descarga.text
+
+
+def test_moodle_reports_shows_active_and_paused_course_audit(monkeypatch, tmp_path):
+    monkeypatch.setattr("auto_prizma.api.routes.moodle_resources._request_is_local", lambda _request: True)
+    monkeypatch.setattr("auto_prizma.api.routes.moodle_resources.active_moodle_audit", lambda _owner: None)
+    monkeypatch.setattr("auto_prizma.api.routes.moodle_resources.active_moodle_audit", lambda _owner: None)
+    monkeypatch.setattr("auto_prizma.api.routes.moodle_resources._moodle_report_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(
+        "auto_prizma.api.routes.moodle_resources.active_moodle_audit",
+        lambda _owner: {
+            "id": "job-paused-1", "status": "paused", "started_at": "2026-11-05T16:00:00+00:00",
+            "course_name": "Curso pausado de prueba",
+            "progress": {"index": 3, "total": 5},
+            "results": [{"estado": "ok"}, {"estado": "revisar"}, {"estado": "ok"}],
+        },
+    )
+
+    page = _session_client().get("/moodle-reportes").text
+
+    assert 'data-estado="pausado"' in page
+    assert 'class="badge badge-gris">Pausada</span>' in page
+    assert 'href="/moodle-auditor-curso">' in page
+    assert "Curso pausado de prueba" in page
+    assert "3 de 5 recursos" in page
 
 
 def test_moodle_report_can_be_viewed_inside_the_app(monkeypatch, tmp_path):
@@ -280,15 +314,18 @@ def test_moodle_report_can_be_viewed_inside_the_app(monkeypatch, tmp_path):
     (tmp_path / auditoria).write_text(
         json.dumps({
             "createdAt": "2026-11-05T15:10:48+00:00",
-            "summary": {"ok": 1, "revisar": 0, "falta": 1, "total": 2},
+                "summary": {"ok": 1, "revisar": 1, "falta": 1, "total": 3},
             "rows": [
                 {"semana": "Semana 1", "actividad": "Mapa <causal>", "tipo": "h5p", "estado": "ok",
                  "renderiza": "si", "titulo_interno": "Mapa causal", "coincide": True,
                  "matriz_estado": "coincide", "matriz_recurso": "Mapa causal", "detalle": "Abrió bien."},
                 {"semana": "Semana 2", "actividad": "Lectura", "tipo": "pdf", "estado": "falta",
-                 "renderiza": "", "titulo_interno": "", "coincide": None,
-                 "matriz_estado": "no publicado", "matriz_recurso": "Lectura",
-                 "detalle": "No está en Moodle.\nCall log:\n  - waiting for locator"},
+                  "renderiza": "", "titulo_interno": "", "coincide": None,
+                   "matriz_estado": "no publicado", "matriz_recurso": "Lectura",
+                   "detalle": "No está en Moodle.\nCall log:\n  - waiting for locator"},
+                {"semana": "Semana 2", "actividad": "Video temporal", "tipo": "h5p", "estado": "revisar",
+                 "renderiza": "no_comprobable", "titulo_interno": "", "coincide": None,
+                 "matriz_estado": "por revisar", "matriz_recurso": "Video temporal", "detalle": "Timeout."},
             ],
         }),
         encoding="utf-8",
@@ -297,9 +334,10 @@ def test_moodle_report_can_be_viewed_inside_the_app(monkeypatch, tmp_path):
     (tmp_path / cargue).write_text(
         json.dumps({
             "createdAt": "2026-10-28T12:00:00+00:00",
-            "summary": {"uploaded": 1, "alreadyPresent": 0, "notLoaded": 0, "needsReview": 0, "notProcessed": 0},
-            "rows": [{"week": "Semana 1", "title": "Infografía A", "status": "Cargado",
-                      "file": "C:\\tmp\\Infografia A.pdf", "detail": "", "kind": "pdf"}],
+                "summary": {"uploaded": 1, "alreadyPresent": 0, "notLoaded": 0, "needsReview": 0, "notProcessed": 0},
+                "rows": [{"week": "Semana 1", "title": "Infografía A", "status": "Cargado",
+                          "file": "C:\\tmp\\Infografia A.pdf", "detail": "", "kind": "pdf"}],
+                "labels": [{"week": "Semana 1", "label": "Recurso educativo digital", "status": "No estaba", "detail": "Sin uso."}],
         }),
         encoding="utf-8",
     )
@@ -314,6 +352,8 @@ def test_moodle_report_can_be_viewed_inside_the_app(monkeypatch, tmp_path):
     assert "Mapa &lt;causal&gt;" in vista.text and "Mapa <causal>" not in vista.text
     assert 'data-fila data-estado="falta" data-semana="Semana 2"' in vista.text
     assert 'id="tabla-reporte-moodle" data-tabla' in vista.text
+    assert 'data-tabla-paginas aria-label="Páginas"' in vista.text
+    assert "Reintentar solo los Por revisar" in vista.text
     assert '<option value="Semana 2">Semana 2</option>' in vista.text
     assert 'href="/moodle-reportes/' + auditoria + '?formato=csv"' in vista.text
     assert 'href="/moodle-reportes">' in vista.text
@@ -323,6 +363,7 @@ def test_moodle_report_can_be_viewed_inside_the_app(monkeypatch, tmp_path):
 
     vista_cargue = _session_client().get("/moodle-reportes/" + cargue + "/ver")
     assert vista_cargue.status_code == 200
+    assert 'id="tabla-etiquetas-sin-uso" data-tabla' in vista_cargue.text
     assert "Reporte de cargue" in vista_cargue.text
     assert "Infografía A" in vista_cargue.text
     assert "Infografia A.pdf" in vista_cargue.text and "C:\\tmp" not in vista_cargue.text
@@ -332,6 +373,55 @@ def test_moodle_report_can_be_viewed_inside_the_app(monkeypatch, tmp_path):
 
     monkeypatch.setattr("auto_prizma.api.routes.moodle_resources._request_is_local", lambda _request: False)
     assert _session_client().get("/moodle-reportes/" + auditoria + "/ver").status_code == 403
+
+
+def test_moodle_saved_audit_retry_targets_only_review_rows(monkeypatch, tmp_path):
+    monkeypatch.setattr("auto_prizma.api.routes.moodle_resources._request_is_local", lambda _request: True)
+    monkeypatch.setattr("auto_prizma.api.routes.moodle_resources.active_moodle_audit", lambda _owner: None)
+    monkeypatch.setattr("auto_prizma.api.routes.moodle_resources.active_moodle_audit", lambda _owner: None)
+    monkeypatch.setattr("auto_prizma.api.routes.moodle_resources._moodle_report_dir", lambda: str(tmp_path))
+    filename = "moodle-auditoria-20261105T151048Z-d1f25aa8.json"
+    (tmp_path / filename).write_text(json.dumps({
+        "courseId": "42",
+        "rows": [
+            {"semana": "Semana 1", "actividad": "Correcto", "estado": "ok"},
+            {"semana": "Semana 1", "actividad": "Falla temporal", "estado": "revisar"},
+            {"semana": "Semana 2", "actividad": "No publicado", "estado": "falta"},
+        ],
+    }), encoding="utf-8")
+    captured = {}
+
+    def start(owner, url, **kwargs):
+        captured.update({"owner": owner, "url": url, **kwargs})
+
+    monkeypatch.setattr("auto_prizma.api.routes.moodle_resources.start_moodle_audit", start)
+    response = _session_client().post("/moodle-reportes/" + filename + "/reintentar")
+
+    assert response.history and response.history[0].status_code == 303
+    assert response.history[0].headers["location"] == "/moodle-auditor-curso"
+    assert captured["url"] == "https://prizma.americana.edu.co/course/view.php?id=42"
+    assert captured["retry_report_filename"] == filename
+    assert [row["estado"] for row in captured["retry_report"]["rows"]] == ["ok", "revisar", "falta"]
+
+
+def test_borrar_reporte_moodle_elimina_solo_su_json_y_csv(monkeypatch, tmp_path):
+    monkeypatch.setattr("auto_prizma.api.routes.moodle_resources._request_is_local", lambda _request: True)
+    monkeypatch.setattr("auto_prizma.api.routes.moodle_resources._moodle_report_dir", lambda: str(tmp_path))
+    stem = "moodle-auditoria-20261105T151048Z-d1f25aa8"
+    json_path = tmp_path / (stem + ".json")
+    csv_path = tmp_path / (stem + ".csv")
+    other_report = tmp_path / "moodle-auditoria-20261105T151049Z-aabbccdd.json"
+    json_path.write_text("{}", encoding="utf-8")
+    csv_path.write_text("semana,actividad\n", encoding="utf-8")
+    other_report.write_text("{}", encoding="utf-8")
+
+    response = _session_client().post("/moodle-reportes/" + stem + ".json/eliminar")
+
+    assert response.history and response.history[0].status_code == 303
+    assert not json_path.exists()
+    assert not csv_path.exists()
+    assert other_report.exists()
+    assert _session_client().post("/moodle-reportes/otro.json/eliminar").status_code == 404
 
 
 def test_moodle_auditor_tab_uses_shared_auditor_form():
@@ -383,6 +473,19 @@ def test_moodle_labels_has_own_tab_and_generates_droppable_html():
     assert page.count('data-label-filename>Ninguna imagen seleccionada</span>') == 2
     assert ".moodle-label-file input[type=file]{position:absolute;width:1px" in page
     assert 'data-label-card="video"' in page
+    assert 'data-label-card="misionvision"' in page
+    assert 'class="moodle-label-card misionvision"' in page
+    assert 'id="moodle-label-mission-vision"' in page
+    assert page.count('id="moodle-label-mission-vision"') == 1
+    assert "Formar especialistas con dominio jurídico del ordenamiento territorial" in page
+    assert "En 2035, la Especialización en Derecho Urbanístico e Inmobiliario" in page
+    assert 'class="misionvision"' in page
+    assert "escapeHtml(mision)" in page
+    assert "escapeHtml(vision)" in page
+    assert "separados por una línea en blanco" in page
+    assert "raw.split(/\\n\\s*\\n+/)" in page
+    assert "Pega primero la misión y después la visión" in page
+    assert 'id="moodle-label-generate-misionvision"' in page
     assert "Arrastra la imagen aquí" in page
     assert "addEventListener('drop'" in page
     assert "readAsDataURL" in page

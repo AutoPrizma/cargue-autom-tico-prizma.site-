@@ -155,7 +155,7 @@ def _safe_extract_resources(archive_bytes, destination):
                 if any(part == ".." for part in parts) or not parts:
                     continue
                 extension = os.path.splitext(parts[-1])[1].lower()
-                if extension not in {".pdf", ".h5p"}:
+                if extension not in {".pdf", ".h5p", ".mp4", ".webm", ".mov", ".m4v"}:
                     continue
                 unpacked_bytes += info.file_size
                 if unpacked_bytes > MAX_ARCHIVE_UNPACKED_BYTES:
@@ -174,7 +174,7 @@ def _safe_extract_resources(archive_bytes, destination):
     except zipfile.BadZipFile as exc:
         raise ValueError("El archivo de recursos no es un ZIP válido.") from exc
     if extracted == 0:
-        raise ValueError("El ZIP no contiene archivos PDF o H5P.")
+        raise ValueError("El ZIP no contiene archivos PDF, H5P o video compatibles.")
     return files_root
 
 
@@ -314,6 +314,23 @@ def inspect_h5p_title(resource_path, expected_title):
             "El título detectado dentro del contenido coincide con el de la matriz "
             "(ignorando mayúsculas, tildes y signos)."
         )
+    elif not primary_titles and expected_key and (
+        h5p_title_key(package_title) == expected_key
+        or any(h5p_title_key(title) == expected_key for title in visible_titles)
+    ):
+        # Muchos tipos H5P (Libro interactivo, presentaciones, etc.) no tienen
+        # título raíz en content.json. Sin evidencia de un título distinto, basta
+        # con que el título del paquete o uno visible coincida exactamente.
+        status = "match"
+        cover_match = next(
+            (title for title in [package_title, *visible_titles]
+             if h5p_title_key(title) == expected_key),
+            "",
+        )
+        detail = (
+            "El contenido no tiene título de portada, pero el título del paquete o uno "
+            "visible coincide con el de la matriz (ignorando mayúsculas, tildes y signos)."
+        )
     elif not primary_titles:
         status = "no-cover"
         detail = (
@@ -347,9 +364,12 @@ def attach_manual_resource(job, entry_key, filename, content):
     expected_extension = str(destination.get("extension") or "").lower()
     safe_name = os.path.basename(str(filename or "").replace("\\", "/"))
     extension = os.path.splitext(safe_name)[1].lower()
-    if expected_extension not in {".pdf", ".h5p"}:
-        raise ValueError("Esta fila no admite un archivo PDF o H5P para publicación automática.")
-    if extension != expected_extension:
+    video_extensions = {".mp4", ".webm", ".mov", ".m4v"}
+    if expected_extension not in {".pdf", ".h5p", "video"}:
+        raise ValueError("Esta fila no admite un archivo compatible para publicación automática.")
+    if (expected_extension == "video" and extension not in video_extensions) or (
+        expected_extension != "video" and extension != expected_extension
+    ):
         raise ValueError("Esta fila necesita un archivo " + expected_extension + ".")
     if not content:
         raise ValueError("El archivo seleccionado está vacío.")
