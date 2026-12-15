@@ -1,3 +1,4 @@
+import re
 from unittest.mock import Mock, patch
 
 from auto_prizma.automation.moodle import client as cliente_moodle
@@ -89,8 +90,10 @@ def test_save_marks_pending_then_waits_and_verifies_like_original_flow():
             return Locator()
 
         def get_by_role(self, role, name=None):
-            if name == "Guardar cambios y regresar al curso":
+            if role == "button" and name.fullmatch("Guardar cambios y volver al curso"):
                 return Locator()
+            if role == "button":
+                assert not name.fullmatch("Guardar cambios y mostrar")
             return Locator(False)
 
         def evaluate(self, script):
@@ -310,6 +313,7 @@ def test_open_course_turns_on_edit_mode_before_working():
 
         def goto(self, url, **options):
             events.append("goto")
+            self.url = url
 
         def get_by_text(self, text, exact=False):
             return Mock()
@@ -329,9 +333,31 @@ def test_open_course_turns_on_edit_mode_before_working():
     client.open_course("https://prizma.americana.edu.co/course/view.php?id=1")
     assert events == ["goto", "click-edit-mode"]
 
-    # Si ya está activo no se vuelve a pulsar (pulsarlo lo apagaría).
+    # Si ya está en el curso y el modo está activo, no recarga ni lo apaga.
     client.open_course("https://prizma.americana.edu.co/course/view.php?id=1")
-    assert events == ["goto", "click-edit-mode", "goto"]
+    assert events == ["goto", "click-edit-mode"]
+
+
+def test_open_week_reuses_the_current_section_without_reloading():
+    class Page:
+        url = "https://prizma.americana.edu.co/course/view.php?id=1&section=3"
+
+        def evaluate(self, script, week):
+            assert week == "Semana 2"
+            return self.url
+
+        def goto(self, *_args, **_kwargs):
+            raise AssertionError("No debe recargar la sección que ya está abierta")
+
+    client = MoodleClient.__new__(MoodleClient)
+    client.page = Page()
+    client._wait_for_week_content = Mock()
+
+    client.open_week("Semana 2")
+
+    assert client.current_week == "Semana 2"
+    assert client.current_section_id == "3"
+    client._wait_for_week_content.assert_called_once_with()
 
 
 def test_login_wait_does_not_depend_on_spanish_course_label():

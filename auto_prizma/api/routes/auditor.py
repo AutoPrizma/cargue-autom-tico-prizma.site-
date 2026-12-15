@@ -229,6 +229,19 @@ def _pagina_resultado(res, nombre_matriz, active="auditor", action="/auditor"):
         + "</section>"
     )
 
+    diagnostico_zip = ""
+    if res.get("posible_zip_incorrecto"):
+        diagnostico_zip = (
+            '<div class="aviso error" role="alert">' + icon("alerta-circulo")
+            + "<div><strong>El ZIP podría ser de otro curso o estar muy incompleto</strong>"
+            + "<p>Faltan " + str(conteo.get("faltante", 0)) + " de "
+            + str(res.get("total_auditables", 0)) + " recursos y "
+            + str(len(res.get("huerfanos") or [])) + " de "
+            + str(res.get("total_archivos", 0))
+            + " archivos del ZIP no tienen correspondencia. Verifica que elegiste "
+            "el ZIP de esta matriz. Las coincidencias débiles no se asignan.</p></div></div>"
+        )
+
     seccion_corregir = ""
     if corregir:
         seccion_corregir = (
@@ -340,7 +353,7 @@ def _pagina_resultado(res, nombre_matriz, active="auditor", action="/auditor"):
         + str(res["total_archivos"]) + " archivo(s) en el ZIP · "
         + str(res["total_auditables"]) + " recurso(s) auditables en <code>"
         + _e(nombre_matriz) + "</code></p>"
-        + veredicto + fichas + syllabus + seccion_corregir
+        + diagnostico_zip + veredicto + fichas + syllabus + seccion_corregir
         + secciones_extra + huerfanos + revision + advertencias
     )
     return render_page(

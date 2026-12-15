@@ -113,7 +113,7 @@ def publish_order(entry):
 
 def destination_for(row):
     categoria = str(row.get("category") or "").strip().upper()
-    tipo = str(row.get("resourceType") or "").strip().lower()
+    tipo = normalize_key(row.get("resourceType"))
 
     if categoria == "OVI" and tipo == "pdf":
         return {"block": "digital", "label": "Recurso educativo digital", "module": "file", "extension": ".pdf"}
@@ -121,8 +121,9 @@ def destination_for(row):
         return {"block": "digital", "label": "Recurso educativo digital", "module": "h5p", "extension": ".h5p"}
     if categoria == "OVA" and tipo.startswith("video interactivo"):
         return {"block": "audiovisual", "label": "Recurso educativo audiovisual", "module": "h5p", "extension": ".h5p"}
-    if categoria == "OVI" and tipo in {"video intro", "video cierre"}:
-        return {"block": "audiovisual", "label": "Recurso educativo audiovisual", "module": "file", "extension": "video"}
+    # Intro y cierre se cargan en la ficha del curso por fuera de este flujo.
+    if categoria in {"OVI", "OVA"} and tipo in {"video intro", "video cierre"}:
+        return None
     if categoria == "OVA" and tipo == "recurso h5p":
         return {"block": "digital", "label": "Recurso educativo digital", "module": "h5p", "extension": ".h5p"}
     if categoria == "CHALLENGE" and tipo == "reto evaluativo":
