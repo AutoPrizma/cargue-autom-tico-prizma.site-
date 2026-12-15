@@ -118,10 +118,10 @@ def similitud(a: str, b: str) -> float:
     return SequenceMatcher(None, a, b).ratio()
 
 
-# Umbral de similitud para el archivo más parecido de un recurso faltante
-# (comparación sin mayúsculas/acentos/puntuación; ver PRODUCT.md). Si el más
-# parecido llega a este porcentaje, se empareja directamente como OK.
-SIMILITUD_ACEPTAR = 0.51
+# La similitud tolera errores pequeños de escritura, no títulos de otra actividad.
+# Los candidatos siempre deben tener además la extensión esperada.
+SIMILITUD_ACEPTAR = 0.85
+SIMILITUD_SUGERIR = 0.60
 
 
 # ---------------------------------------------------------------------------
@@ -454,8 +454,8 @@ def indexar_archivos(carpeta):
 def emparejar(recursos, archivos):
     """Cruza cada recurso con su archivo. Devuelve (resultados, huérfanos, avisos).
 
-    Si el nombre no calza exacto, se toma el archivo más parecido cuando llega a
-    SIMILITUD_ACEPTAR (51 %): va a OK con el detalle «coincide por similitud».
+    Si el nombre no calza exacto, solo se acepta una similitud alta y con la
+    extensión esperada. Coincidencias más bajas nunca se asignan automáticamente.
     """
     resultados = []
     avisos = []
@@ -610,22 +610,20 @@ def emparejar(recursos, archivos):
                                            f"pero se encontró '{mala['ext']}'")})
             continue
 
-        # 4) Nada que calce: buscar el más parecido para sugerir.
+        # 4) Nada que calce: comparar solo con archivos de extensión compatible.
         sugerencia = None
         mejor = 0.0
-        for a in archivos:
-            if a["usado"] or not a["clave"]:
-                continue
+        for a in candidatos:
             s = similitud(a["clave"], clave_titulo)
             if s > mejor:
                 mejor, sugerencia = s, a
 
-        # 4) Si el más parecido llega al umbral (51 % de similitud), se empareja
-        #    directamente como OK; queda constancia en el detalle.
+        # Una errata menor puede resolverse automáticamente, nunca una coincidencia
+        # débil que podría pertenecer a otro curso o recurso.
         if sugerencia and mejor >= SIMILITUD_ACEPTAR:
             sugerencia["usado"] = True
             s = similitud(sugerencia["clave"], clave_titulo) if sugerencia["clave"] else 0.0
-            detalle = (f"coincide por similitud ({s:.0%} ≥ {SIMILITUD_ACEPTAR:.0%}): "
+            detalle = (f"coincide por similitud alta ({s:.0%} ≥ {SIMILITUD_ACEPTAR:.0%}): "
                        f"'{sugerencia['nombre']}'")
             if esperada == ".h5p":
                 if sugerencia.get("titulo_proveido"):
@@ -644,13 +642,19 @@ def emparejar(recursos, archivos):
                                "archivo": sugerencia["nombre"], "detalle": detalle})
             continue
 
-        if sugerencia:
+        if sugerencia and mejor >= SIMILITUD_SUGERIR:
             resultados.append({**rec, "estado": "faltante", "archivo": None,
                                "sugerencia": {"archivo": sugerencia["nombre"],
                                               "similitud": round(mejor, 3)},
                                "detalle": (f"no se encontró archivo. El más parecido es "
                                            f"'{sugerencia['nombre']}' (similitud {mejor:.0%}) "
-                                           f"— revisar si es ese o falta subirlo")})
+                                           f"— confirmar manualmente; no se asignó")})
+        elif sugerencia:
+            resultados.append({**rec, "estado": "faltante", "archivo": None,
+                               "sugerencia": None,
+                               "detalle": (f"no se encontró archivo compatible. La coincidencia "
+                                           f"más cercana es baja ({mejor:.0%}); no se propone "
+                                           "como recurso porque podría ser de otro curso")})
         else:
             resultados.append({**rec, "estado": "faltante", "archivo": None,
                                "sugerencia": None,
@@ -658,6 +662,21 @@ def emparejar(recursos, archivos):
 
     huerfanos = [a for a in archivos if not a["usado"]]
     return resultados, huerfanos, avisos
+
+
+def zip_posiblemente_incorrecto(resultados, huerfanos, total_archivos):
+    """Detecta una combinación probable de ZIP ajeno/incompleto con pocos falsos OK."""
+    total_auditables = sum(
+        item.get("estado") in {"ok", "alerta", "faltante"}
+        for item in resultados
+    )
+    faltantes = sum(item.get("estado") == "faltante" for item in resultados)
+    if total_auditables < 10 or total_archivos < 10:
+        return False
+    return (
+        faltantes / total_auditables >= 0.80
+        and len(huerfanos) / total_archivos >= 0.80
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1235,18 +1254,17 @@ def generar_reporte(resultados, huerfanos, advertencias, ruta_matriz, origen, ca
     # --- Veredicto: ¿el curso quedó cargado completo y correcto? ---
     ilegibles = sum(1 for f in (archivos_detalle or []) if f["abre"] != "ok")
     auditables = conteo["ok"] + conteo["alerta"] + conteo["faltante"]
-    # Cero cruces: la matriz no coincide NADA con la carpeta (casi siempre es la
-    # carpeta de otro curso). Se avisa aparte para no mostrar 49 falsos faltantes.
-    sin_cruce = (auditables > 0 and conteo["ok"] == 0 and conteo["alerta"] == 0
-                 and total_archivos and len(huerfanos) == total_archivos)
+    posible_zip_incorrecto = zip_posiblemente_incorrecto(
+        resultados, huerfanos, total_archivos or 0
+    )
     completo = conteo["faltante"] == 0 and conteo["alerta"] == 0 and ilegibles == 0
-    if sin_cruce:
-        A("## 🚨 Nada cruzó: parece la carpeta de otro curso")
+    if posible_zip_incorrecto:
+        A("## 🚨 El ZIP posiblemente no corresponde a esta matriz")
         A("")
-        A(f"La matriz pide **{auditables}** recurso(s) y **ninguno** coincide con los "
-          f"**{total_archivos}** archivo(s) de esa carpeta (todos quedaron como "
-          "huérfanos). Elige la carpeta que corresponde a esa matriz —o la matriz de esa "
-          "carpeta— y vuelve a auditar.")
+        A(f"Faltan **{conteo['faltante']} de {auditables}** recursos y "
+          f"**{len(huerfanos)} de {total_archivos}** archivos no tienen fila asociada. "
+          "Puede ser un ZIP de otro curso o un ZIP muy incompleto. Revisa que seleccionaste "
+          "el ZIP correspondiente a esta matriz antes de usar las sugerencias.")
     elif completo:
         A("## ✅ Veredicto: curso COMPLETO y CORRECTO")
         A("")
@@ -1502,6 +1520,9 @@ def ejecutar_auditoria(origen, matriz, salida="resultados",
             "conteo": conteo,
             "total_auditables": (conteo["ok"] + conteo["alerta"] +
                                  conteo["faltante"]),
+            "posible_zip_incorrecto": zip_posiblemente_incorrecto(
+                resultados, huerfanos, total_archivos
+            ),
             "resultados": resultados,
             "huerfanos": [a["rel"] for a in huerfanos],
             "advertencias": advertencias,

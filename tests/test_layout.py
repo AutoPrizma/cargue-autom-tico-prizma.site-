@@ -477,8 +477,8 @@ def test_moodle_labels_has_own_tab_and_generates_droppable_html():
     assert 'class="moodle-label-card misionvision"' in page
     assert 'id="moodle-label-mission-vision"' in page
     assert page.count('id="moodle-label-mission-vision"') == 1
-    assert "Formar especialistas con dominio jurídico del ordenamiento territorial" in page
-    assert "En 2035, la Especialización en Derecho Urbanístico e Inmobiliario" in page
+    assert '<textarea id="moodle-label-mission-vision" rows="12"></textarea>' in page
+    assert "Formar especialistas con dominio jurídico del ordenamiento territorial" not in page
     assert 'class="misionvision"' in page
     assert "escapeHtml(mision)" in page
     assert "escapeHtml(vision)" in page
