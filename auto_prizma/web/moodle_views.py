@@ -51,6 +51,7 @@ _TEXT_STATUS = {
     "ambiguous": ("Varios archivos posibles", "badge-rojo", "Más de un archivo del ZIP coincide con el nombre. Deja solo uno para que no se publique el equivocado."),
     "extension-mismatch": ("Tipo de archivo distinto", "badge-ambar", "Se encontró el archivo, pero con otra extensión (por ejemplo, un PDF donde la matriz pide un H5P)."),
     "unsupported": ("Se publica a mano", "badge-gris", "Este tipo de recurso no tiene un destino automático en Moodle. Súbelo manualmente."),
+    "excluded": ("No se publica", "badge-gris", "Video intro y Video cierre no se publican desde Cargue Moodle."),
     "title-review": ("Título H5P por revisar", "badge-ambar", "No se verificó una coincidencia exacta del título dentro del contenido. Adjunta manualmente el archivo correcto para habilitar esta fila."),
     "invalid-file": ("Archivo inválido", "badge-rojo", "El recurso está vacío, no se puede leer o el PDF no es válido. Corrige el archivo antes de publicarlo."),
 }
@@ -151,7 +152,7 @@ def _label_info_section():
         + '<button class="boton secundario" id="moodle-label-generate-video" type="button">Generar HTML de video</button></article>'
         + '<article class="moodle-label-card misionvision" data-label-card="misionvision"><h3>Misión y visión programa</h3>'
         + '<p>Pega ambos textos juntos: primero la misión y después la visión, separados por una línea en blanco. No hace falta escribir los rótulos; el HTML solo se genera al pulsar el botón.</p>'
-        + '<label for="moodle-label-mission-vision">Texto de misión y visión<textarea id="moodle-label-mission-vision" rows="12">Misión\nFormar especialistas con dominio jurídico del ordenamiento territorial y de la actividad inmobiliaria, capaces de interpretar, diseñar y gestionar instrumentos de planeación, suelo, licenciamiento, contratación, financiación y solución de controversias. El programa articula investigación aplicada, sostenibilidad, innovación digital y trabajo interdisciplinario para aportar decisiones éticas, inclusivas y técnicamente sustentadas en entornos presenciales y virtuales.\n\nVisión\nEn 2035, la Especialización en Derecho Urbanístico e Inmobiliario será reconocida por la calidad de su formación aplicada, la pertinencia de sus soluciones para ciudades y territorios sostenibles y su capacidad de integrar derecho, información territorial, tecnologías digitales y gestión inmobiliaria. El programa fortalecerá su relación con entidades públicas, comunidades, firmas, curadurías, promotores y organizaciones del sector para generar conocimiento e impacto territorial responsable.</textarea></label>'
+        + '<label for="moodle-label-mission-vision">Texto de misión y visión<textarea id="moodle-label-mission-vision" rows="12"></textarea></label>'
         + '<button class="boton secundario" id="moodle-label-generate-misionvision" type="button">Generar HTML de misión y visión</button></article></div>'
         + '<p class="moodle-label-message" id="moodle-label-message" aria-live="polite">Elige una tarjeta: al cargar la imagen el código se genera automáticamente.</p>'
         + '<img class="moodle-label-preview" id="moodle-label-preview" alt="Vista previa de la imagen" hidden>'
@@ -220,6 +221,7 @@ def _overview(job):
         (summary.get("matched", 0), "listos para publicar", "verde"),
         (to_fix, "por corregir", "ambar" if to_fix else "gris"),
         (summary.get("unsupported", 0), "se suben a mano", "gris"),
+        (summary.get("excluded", 0), "omitidos (intro/cierre)", "gris"),
         (len(weeks), "semanas", "azul"),
     )
     headings = [item for item in job.get("matrix_issues") or [] if item.get("reason") == "section-heading"]
@@ -281,6 +283,8 @@ def _row_detail(entry):
         return '<span class="moodle-why">' + _e((entry.get("h5p_preview") or {}).get("detail") or "El título del H5P necesita revisión.") + '</span>'
     if status == "unsupported":
         return '<span class="moodle-why">«' + _e(entry.get("resourceType")) + '» no tiene destino automático</span>'
+    if status == "excluded":
+        return '<span class="moodle-why">Video intro y Video cierre se omiten en este cargue, aunque estén en la matriz o el ZIP</span>'
     return "—"
 
 
@@ -349,8 +353,10 @@ def _week_cards(job, locked):
         weeks.setdefault(entry.get("week") or "Sin semana", []).append(entry)
     cards = []
     for week, entries in weeks.items():
-        ready = sum(entry.get("status") == "matched" for entry in entries)
+        publishable = [entry for entry in entries if entry.get("status") != "excluded"]
+        ready = sum(entry.get("status") == "matched" for entry in publishable)
         problems = sum(entry.get("status") in _PROBLEM_STATUSES for entry in entries)
+        omitted = len(entries) - len(publishable)
         week_plan = plan.get(week) or {}
         unused = week_plan.get("delete") or []
         blocks = []
@@ -366,15 +372,23 @@ def _week_cards(job, locked):
                     '<div class="moodle-block sin-uso"><h4>' + _e(BLOCK_LABELS[block]) + '</h4>'
                     + '<p>La matriz no tiene recursos de este bloque: la etiqueta no se usa en esta semana.</p></div>'
                 )
-        manual = [entry for entry in entries if not entry.get("destination")]
+        manual = [entry for entry in entries if not entry.get("destination") and entry.get("status") != "excluded"]
         if manual:
             blocks.append(
                 '<div class="moodle-block manual"><h4>Se suben a mano</h4><ul>'
                 + "".join(_item(entry, order[id(entry)], locked) for entry in manual) + '</ul></div>'
             )
-        tags = ['<span class="moodle-week-count">' + str(ready) + ' de ' + str(len(entries)) + ' listos</span>']
+        excluded = [entry for entry in entries if entry.get("status") == "excluded"]
+        if excluded:
+            blocks.append(
+                '<div class="moodle-block manual"><h4>No se publican en este cargue</h4><ul>'
+                + "".join(_item(entry, order[id(entry)], locked) for entry in excluded) + '</ul></div>'
+            )
+        tags = ['<span class="moodle-week-count">' + str(ready) + ' de ' + str(len(publishable)) + ' publicables listos</span>']
         if problems:
             tags.append('<span class="badge badge-ambar">' + str(problems) + ' por corregir</span>')
+        if omitted:
+            tags.append('<span class="badge badge-gris">' + str(omitted) + ' omitidos</span>')
         for block in unused:
             tags.append('<span class="badge badge-gris" title="La matriz no usa este bloque en esta semana">Sin uso: ' + _e(BLOCK_LABELS[block]) + '</span>')
         if week_plan.get("uncertain"):
@@ -420,7 +434,7 @@ def _labels_option(job):
         ) + '</ul>' + (
             '<p class="moodle-help">No se tocan las etiquetas de ' + _e(", ".join(uncertain))
             + ' porque tienen filas que no se pueden clasificar.</p>' if uncertain else ''
-        ) + '<p class="moodle-help">Los videos a cámara, intro y cierre se suben a mano; por precaución su semana conserva «Recurso educativo audiovisual».</p></details></div>'
+        ) + '<p class="moodle-help">Los videos a cámara se gestionan manualmente; por precaución su semana conserva «Recurso educativo audiovisual». Video intro y Video cierre se omiten en este cargue.</p></details></div>'
     )
 
 
@@ -428,6 +442,8 @@ def _selection_panel(job, locked):
     entries = _ordered_entries(job)
     kinds, weeks = {}, {}
     for entry in entries:
+        if entry.get("status") == "excluded":
+            continue
         ready = entry.get("status") == "matched"
         kind = entry.get("kind") or "otro"
         week = entry.get("week") or "Sin semana"

@@ -216,7 +216,22 @@ class MoodleClient:
         raise RuntimeError("Se pulsó «Modo de edición», pero Moodle no lo dejó activado.")
 
     def open_course(self, course_url, enable_edit_mode=True):
-        self.page.goto(course_url, wait_until="domcontentloaded")
+        try:
+            current_url = urlparse(self.page.url)
+            target_url = urlparse(course_url)
+            current_id = parse_qs(current_url.query).get("id", [""])[0]
+            target_id = parse_qs(target_url.query).get("id", [""])[0]
+            already_on_course = (
+                current_url.scheme == target_url.scheme
+                and current_url.netloc == target_url.netloc
+                and current_url.path == target_url.path
+                and bool(target_id)
+                and current_id == target_id
+            )
+        except Exception:
+            already_on_course = False
+        if not already_on_course:
+            self.page.goto(course_url, wait_until="domcontentloaded")
         self._wait_for_manual_login()
         if enable_edit_mode:
             self.ensure_edit_mode()
@@ -245,6 +260,12 @@ class MoodleClient:
         url = self._week_url(week)
         section = parse_qs(urlparse(url).query).get("section", [""])[0] if url else ""
         if section:
+            current_section = parse_qs(urlparse(self.page.url).query).get("section", [""])[0]
+            if current_section == section:
+                self.current_week = str(week).strip()
+                self.current_section_id = section
+                self._wait_for_week_content()
+                return
             self.page.goto(url, wait_until="domcontentloaded")
             try:
                 self.page.wait_for_load_state("networkidle", timeout=15_000)
@@ -742,12 +763,25 @@ class MoodleClient:
             notification = self.page.get_by_role("checkbox", name=re.compile("Enviar notificación", re.I))
             if notification.count() and notification.first.is_checked():
                 notification.first.uncheck()
-        save = self.page.get_by_role("button", name="Guardar cambios y regresar al curso")
-        on_before_save and on_before_save()
+        save_name = re.compile(
+            r"^Guardar cambios y (?:volver|regresar) al curso$|^Save and return to course$",
+            re.I,
+        )
+        save = self.page.get_by_role("button", name=save_name).first
+        if not save.count():
+            # Respaldo para temas que no exponen el nombre accesible del botón.
+            # No se incluye «Guardar cambios y mostrar»: abre otra vista.
+            save = self.page.locator(
+                '#id_submitbutton, [name="submitbutton"], '
+                'input[type="submit"][value="Guardar cambios y volver al curso"], '
+                'input[type="submit"][value="Guardar cambios y regresar al curso"], '
+                'input[type="submit"][value="Save and return to course"]'
+            ).first
         try:
             save.wait_for(state="visible", timeout=15_000)
             self.page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
             self.page.wait_for_timeout(1000)
+            on_before_save and on_before_save()
             save.click(timeout=15_000)
         except Exception as exc:
             footer = ""

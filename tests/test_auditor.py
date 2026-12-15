@@ -191,6 +191,50 @@ def test_sin_archivo_parecido_queda_faltante(tmp_path):
     assert "no se encontró" in r["detalle"]
 
 
+def test_sugerencia_de_similitud_baja_no_se_presenta_como_posible_archivo(tmp_path):
+    csv_text = (
+        ENCABEZADO
+        + "1,,Transformaciones históricas y reconocimiento jurídico de las formas de convivencia,OVI,PDF,\n"
+    )
+    lista = _resultados(
+        csv_text,
+        {
+            "U1-T1-Origen y transformacion de la analitica en la gestion de proyectos.pdf": b"x",
+        },
+        tmp_path,
+    )
+    resultado = _de(
+        lista,
+        "Transformaciones históricas y reconocimiento jurídico de las formas de convivencia",
+    )
+
+    assert resultado["estado"] == "faltante"
+    assert resultado["sugerencia"] is None
+    assert "coincidencia más cercana es baja" in resultado["detalle"]
+
+
+def test_zip_mayoritariamente_huerfano_se_detecta_aunque_haya_un_ok():
+    resultados = [{"estado": "ok"}] + [{"estado": "faltante"} for _ in range(52)]
+
+    assert procesar.zip_posiblemente_incorrecto(
+        resultados,
+        [f"archivo-{index}.pdf" for index in range(51)],
+        52,
+    )
+
+
+def test_zip_con_mayoria_de_cruces_no_se_marca_como_incorrecto():
+    resultados = [{"estado": "ok"} for _ in range(45)] + [
+        {"estado": "faltante"} for _ in range(8)
+    ]
+
+    assert not procesar.zip_posiblemente_incorrecto(
+        resultados,
+        [f"archivo-{index}.pdf" for index in range(8)],
+        52,
+    )
+
+
 def test_prefijo_tecnico_del_nombre_del_archivo_se_ignora(tmp_path):
     csv_text = ENCABEZADO + "1,,Taller de escritura,OVI,PDF,\n"
     lista = _resultados(
@@ -384,6 +428,28 @@ def test_aviso_syllabus_muestra_el_dato_que_no_coincide():
     assert "Unidades:" in respuesta
     assert "falta en el syllabus: Unidad 2" in respuesta
     assert "revisa las filas de la auditoría para el detalle" not in respuesta
+
+
+def test_pagina_advierte_zip_probablemente_de_otro_curso_aunque_haya_un_ok():
+    from auto_prizma.api.routes.auditor import _pagina_resultado
+
+    resultado = {
+        "conteo": {"ok": 1, "alerta": 0, "faltante": 52, "fuera-de-alcance": 0},
+        "resultados": [],
+        "huerfanos": [f"archivo-{index}.pdf" for index in range(51)],
+        "total_archivos": 52,
+        "total_auditables": 53,
+        "posible_zip_incorrecto": True,
+        "archivos_detalle": [],
+        "advertencias": [],
+        "syllabus": {"ok": True, "avisos": 0, "nombre": "syllabus.docx", "filas": []},
+    }
+
+    respuesta = _pagina_resultado(resultado, "matriz.csv")
+
+    assert "El ZIP podría ser de otro curso o estar muy incompleto" in respuesta
+    assert "Faltan 52 de 53 recursos" in respuesta
+    assert "51 de 52 archivos del ZIP" in respuesta
 
 
 def test_syllabus_docx_con_temas_numerados_automaticos_en_tabla():

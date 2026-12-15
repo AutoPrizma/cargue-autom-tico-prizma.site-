@@ -228,14 +228,19 @@ def create_moodle_preview(owner, matrix_filename, matrix_bytes, zip_filename, zi
     entries = []
     for row in rows:
         destination = destination_for(row)
-        match = resolve_resource(row, file_index)
+        kind = resource_kind(row)
+        match = (
+            {"status": "excluded", "candidates": [], "detail": "Video intro y Video cierre no se publican desde Cargue Moodle."}
+            if kind == "video-intro"
+            else resolve_resource(row, file_index)
+        )
         entry = {
             "key": (
                 f"{row['sourceRow']}:{unicodedata.normalize('NFC', row['title'])}:"
                 f"{destination['block'] if destination else 'unsupported'}"
             ),
             **row,
-            "kind": resource_kind(row),
+            "kind": kind,
             "destination": destination,
             **match,
         }

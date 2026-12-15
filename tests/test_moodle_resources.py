@@ -34,7 +34,7 @@ def test_matching_preserves_original_moodle_prefix_and_extension_rules():
     }
 
 
-def test_video_intro_and_closing_are_matched_as_embedded_audiovisual_files(tmp_path, monkeypatch):
+def test_video_intro_and_closing_are_excluded_even_when_present_in_matrix_and_zip(tmp_path, monkeypatch):
     monkeypatch.setattr(moodle_resources, "UPLOADS_DIR", str(tmp_path / "uploads"))
     resources = io.BytesIO()
     with zipfile.ZipFile(resources, "w") as archive:
@@ -50,14 +50,18 @@ def test_video_intro_and_closing_are_matched_as_embedded_audiovisual_files(tmp_p
         "https://prizma.americana.edu.co/course/view.php?id=42",
     )
     intro, closing = job["entries"]
-    assert intro["status"] == closing["status"] == "matched"
-    assert intro["destination"]["block"] == "audiovisual"
-    assert intro["destination"]["module"] == closing["destination"]["module"] == "file"
-    assert intro["path"].endswith("Video Intro.mp4")
-    assert closing["path"].endswith("Video cierre.webm")
+    assert intro["status"] == closing["status"] == "excluded"
+    assert intro["destination"] is closing["destination"] is None
+    assert job["summary"]["excluded"] == 2
+    assert all("path" not in entry for entry in (intro, closing))
+    with pytest.raises(ValueError, match="no están disponibles"):
+        moodle_resources.publishable_entries(job, [intro["key"], closing["key"]])
+    rendered = _item(intro, 0, False)
+    assert "No se publica" in rendered
+    assert "se omiten en este cargue" in rendered
 
 
-def test_missing_video_intro_can_be_attached_manually(tmp_path, monkeypatch):
+def test_video_intro_cannot_be_attached_manually(tmp_path, monkeypatch):
     monkeypatch.setattr(moodle_resources, "UPLOADS_DIR", str(tmp_path / "uploads"))
     matrix = (
         "Programa,Curso,Semana correspondiente,Unidad,Nombre del recurso,Categoría,Tipo de recurso,Enlace\n"
@@ -68,13 +72,9 @@ def test_missing_video_intro_can_be_attached_manually(tmp_path, monkeypatch):
         "https://prizma.americana.edu.co/course/view.php?id=42",
     )
     entry = job["entries"][0]
-    assert entry["status"] == "missing"
-    assert "video (MP4, WebM, MOV o M4V)" in _item(entry, 0, False)
-    with pytest.raises(ValueError, match="necesita un archivo video"):
-        moodle_resources.attach_manual_resource(job, entry["key"], "intro.pdf", b"%PDF")
-    attached = moodle_resources.attach_manual_resource(job, entry["key"], "intro.mp4", b"video")
-    assert attached["status"] == "matched"
-    assert moodle_resources.publishable_entries(job, [entry["key"]]) == [entry]
+    assert entry["status"] == "excluded"
+    assert entry["destination"] is None
+    assert "Adjuntar" not in _item(entry, 0, False)
 
 
 def test_matches_matrix_infographic_to_h5p_file_with_h5p_name_prefix():
