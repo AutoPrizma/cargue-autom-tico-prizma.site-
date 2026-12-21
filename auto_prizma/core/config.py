@@ -273,3 +273,9 @@ N8N_STATUS_WEBHOOK_DEFAULTS = {
     "descargar-recursos": "https://auton8n4.americana.edu.co/webhook/prueba-descargar-recursos-estado",
 }
 N8N_STATUS_TIMEOUT_SECONDS = 15
+
+# Cargue Moodle: tiempo máximo que se espera a que Moodle vuelva al curso tras
+# «Guardar cambios y regresar al curso». Los H5P grandes tardan más de 60 s en
+# procesarse; si se agota sin error visible, el servicio comprueba en la semana
+# si el recurso quedó publicado antes de marcarlo para revisión.
+MOODLE_SAVE_RETURN_TIMEOUT_SECONDS = 180
