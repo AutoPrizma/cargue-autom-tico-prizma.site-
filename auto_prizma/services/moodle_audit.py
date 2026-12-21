@@ -32,7 +32,9 @@ from auto_prizma.domain.moodle_audit import (
 )
 from auto_prizma.services.moodle_resources import (
     _read_matrix,
+    has_active_moodle_publish,
     local_profile_path,
+    release_moodle_browser,
     validate_course_url,
 )
 
@@ -63,6 +65,11 @@ def start_moodle_audit(
         if not matrix_rows:
             raise ValueError("La matriz no contiene filas de recursos para comparar.")
     owner = str(owner or "")
+    if has_active_moodle_publish(owner):
+        raise ValueError(
+            "Hay un Cargue Moodle en curso y usa el mismo navegador; "
+            "espera a que termine o cancélalo antes de auditar."
+        )
     with MOODLE_AUDIT_LOCK:
         for job in MOODLE_AUDIT_JOBS.values():
             if job.get("owner") == owner and not job.get("finished"):
@@ -314,6 +321,11 @@ def _mensaje_amistoso(error):
             "No se pudo abrir el curso en Moodle. Vuelve a iniciar la auditoría y "
             "espera a que cargue la sesión en la ventana de Chromium."
         )
+    if "has been closed" in baja:
+        return (
+            "La ventana de Chromium se cerró o ya había otra abierta con la misma sesión de Moodle. "
+            "Cierra las ventanas de Chromium de Moodle y vuelve a iniciar la auditoría."
+        )
     if "timeout" in baja:
         return "Moodle tardó demasiado en responder. Intenta la auditoría de nuevo."
     return (texto.splitlines() or [""])[0][:200] or "Error desconocido."
@@ -532,6 +544,12 @@ def _run_moodle_audit(job):
 
         from auto_prizma.automation.moodle.client import MoodleClient
 
+        # El último cargue deja su ventana abierta con este mismo perfil: hay que cerrarla antes.
+        if not release_moodle_browser(job["owner"]):
+            raise RuntimeError(
+                "No se pudo cerrar la ventana de Chromium del Cargue Moodle. "
+                "Ciérrala a mano y vuelve a iniciar la auditoría."
+            )
         client = MoodleClient.launch(
             job["course_url"], profile,
             cancel_check=lambda: bool(job.get("cancel_requested")),

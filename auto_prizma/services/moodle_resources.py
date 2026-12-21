@@ -438,6 +438,16 @@ class _MoodleWorker:
     def submit(self, job, mode, entries):
         self.tasks.put((job, mode, entries))
 
+    def release_browser(self, timeout_seconds=60):
+        """Cierra el Chromium conservado y espera a que suelte el perfil.
+
+        Playwright síncrono solo puede usarse desde el hilo que lo abrió, por eso el cierre
+        se pide por la misma cola de trabajos en vez de llamar a close_client desde aquí.
+        """
+        released = threading.Event()
+        self.tasks.put((None, "release", released))
+        return released.wait(timeout_seconds)
+
     def get_client(self, course_url, profile_path):
         if self.client:
             try:
@@ -466,6 +476,10 @@ class _MoodleWorker:
         while True:
             job, mode, entries = self.tasks.get()
             try:
+                if job is None:
+                    self.close_client()
+                    entries.set()
+                    continue
                 _run_moodle_publish(job, mode, entries, self)
             finally:
                 self.tasks.task_done()
@@ -479,6 +493,29 @@ def _worker_for(owner):
             worker = _MoodleWorker(owner)
             MOODLE_WORKERS[owner] = worker
         return worker
+
+
+def has_active_moodle_publish(owner):
+    """True si la persona tiene un Cargue Moodle en cola, en curso o en pausa."""
+    owner = str(owner or "")
+    with MOODLE_JOBS_LOCK:
+        return any(
+            str(job.get("owner") or "") == owner and job.get("status") in RUNNING_STATUSES
+            for job in MOODLE_JOBS.values()
+        )
+
+
+def release_moodle_browser(owner):
+    """Cierra la ventana que el Cargue Moodle deja abierta al terminar.
+
+    El cargue y la auditoría usan el mismo perfil (la misma sesión) y Chromium no permite
+    abrir un perfil dos veces: sin esto la auditoría fallaba con «browser has been closed».
+    """
+    with MOODLE_WORKERS_LOCK:
+        worker = MOODLE_WORKERS.get(str(owner or ""))
+    if worker is None or not worker.thread.is_alive():
+        return True
+    return worker.release_browser()
 
 
 def write_moodle_report(job, report):
@@ -556,6 +593,15 @@ def start_moodle_publish(job, mode, selected_keys, clean_labels=False):
         }
         for entry in selected
     ]
+
+    # Import tardío: moodle_audit importa este módulo.
+    from auto_prizma.services.moodle_audit import active_moodle_audit
+
+    if active_moodle_audit(job["owner"]):
+        raise ValueError(
+            "Hay una auditoría de curso Moodle en curso y usa el mismo navegador; "
+            "espera a que termine o cancélala antes de publicar."
+        )
 
     with MOODLE_JOBS_LOCK:
         if job.get("status") in RUNNING_STATUSES:
@@ -655,9 +701,16 @@ def _wait_while_paused(job):
         time.sleep(PAUSE_POLL_SECONDS)
 
 
+def _elapsed(job):
+    """Segundos desde que empezó el recurso actual (para el registro de tiempos en consola)."""
+    started = job.get("entry_started_at")
+    return time.monotonic() - started if started else 0.0
+
+
 def _record_result(job, results, result):
     results.append(result)
     entry = result["entry"]
+    print(f"[Moodle] {result.get('status', '')} en {_elapsed(job):.1f} s: {entry.get('title', '')}")
     with MOODLE_JOBS_LOCK:
         job.setdefault("live_results", []).append({
             "previewKey": entry.get("previewKey", ""),
@@ -672,6 +725,7 @@ def _record_result(job, results, result):
 
 
 def _set_phase(job, phase):
+    print(f"[Moodle]   {_elapsed(job):6.1f} s  {phase}")
     with MOODLE_JOBS_LOCK:
         job["progress"]["phase"] = phase
 
@@ -743,6 +797,36 @@ def _published_before(state, entry, course_url):
     )
 
 
+def _is_moodle_rejection(entry, exc):
+    """True si Moodle rechazó el recurso con un error en rojo (paquete H5P o formulario): fallo real."""
+    if getattr(exc, "code", "") in {"H5P_PACKAGE_VALIDATION_FAILED", "MOODLE_FORM_ERROR"}:
+        return True
+    return (entry.get("destination") or {}).get("module") == "h5p" and "paquete h5p rechazado" in str(exc).lower()
+
+
+def _open_entry_week(client, job, entry, on_course):
+    """Abre la semana del recurso; recarga el curso completo solo si el navegador no está en él."""
+    week = entry.get("week", "")
+    if on_course:
+        try:
+            client.open_week(week)
+            return
+        except Exception:
+            pass
+    client.open_course(job["course_url"])
+    client.open_week(week)
+
+
+def _find_after_slow_save(client, job, entry):
+    """Tras un guardado sin respuesta a tiempo, busca el recurso en su semana. Devuelve su id o None."""
+    _set_phase(job, "Comprobando si quedó publicado")
+    try:
+        _open_entry_week(client, job, entry, False)
+        return client.find_existing_resource(entry["title"], "", entry.get("path", ""))
+    except Exception:
+        return None
+
+
 def _friendly_error(job, exc):
     """Mensaje legible para el usuario, con el detalle técnico al final."""
     detail = str(exc)
@@ -770,6 +854,9 @@ def _run_moodle_publish(job, mode, selected, worker):
             job["progress"]["phase"] = "Esperando inicio de sesión"
 
         client = worker.get_client(job["course_url"], profile)
+        # True cuando el navegador ya está en el curso (tras publicar o encontrar un recurso):
+        # basta con ir a la semana, sin recargar el curso completo ni revisar el modo edición.
+        on_course = False
         for index, entry in enumerate(selected, start=1):
             _wait_while_paused(job)
             if job.get("cancel_requested"):
@@ -785,9 +872,10 @@ def _run_moodle_publish(job, mode, selected, worker):
                     "title": entry["title"],
                     "phase": "Revisando si ya está en el curso",
                 })
+            save_clicked = []
+            job["entry_started_at"] = time.monotonic()
             try:
-                client.open_course(job["course_url"])
-                client.open_week(entry.get("week", ""))
+                _open_entry_week(client, job, entry, on_course)
                 completed = state.get("completed", {}).get(entry["key"], {})
                 existing_id = client.find_existing_resource(
                     entry["title"],
@@ -802,6 +890,7 @@ def _run_moodle_publish(job, mode, selected, worker):
                     state.get("pending", {}).pop(entry["key"], None)
                     _record_result(job, results, {"entry": entry, "status": "Ya estaba cargado", "detail": "Encontrado en la semana del curso; no se duplicó."})
                     write_json_atomic(state_path, state)
+                    on_course = True
                     continue
                 if _published_before(state, entry, job["course_url"]):
                     state.get("pending", {}).pop(entry["key"], None)
@@ -811,9 +900,11 @@ def _run_moodle_publish(job, mode, selected, worker):
                         "status": "Ya estaba cargado",
                         "detail": "El historial local indica que ya se cargó; se evitó duplicarlo.",
                     })
+                    on_course = True
                     continue
 
                 def mark_pending():
+                    save_clicked.append(True)
                     _set_phase(job, "Guardando en Moodle")
                     state.setdefault("pending", {})[entry["key"]] = {
                         "startedAt": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -821,7 +912,17 @@ def _run_moodle_publish(job, mode, selected, worker):
                     write_json_atomic(state_path, state)
 
                 _set_phase(job, "Subiendo el archivo")
-                resource_id = client.publish(entry, on_before_save=mark_pending)
+                try:
+                    resource_id = client.publish(entry, on_before_save=mark_pending)
+                except Exception as first_error:
+                    # Un fallo ANTES de pulsar Guardar no dejó nada en Moodle (p. ej. el selector de
+                    # actividades tardó en abrir): se reintenta una vez desde la semana. Nunca se
+                    # reintenta después de Guardar ni ante un rechazo real de Moodle (texto en rojo).
+                    if save_clicked or _is_moodle_rejection(entry, first_error):
+                        raise
+                    _set_phase(job, "Reintentando")
+                    _open_entry_week(client, job, entry, False)
+                    resource_id = client.publish(entry, on_before_save=mark_pending)
                 state.setdefault("completed", {})[entry["key"]] = {
                     "prizmaResourceId": resource_id,
                     "completedAt": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -829,16 +930,34 @@ def _run_moodle_publish(job, mode, selected, worker):
                 state.get("pending", {}).pop(entry["key"], None)
                 write_json_atomic(state_path, state)
                 _record_result(job, results, {"entry": entry, "status": "Cargado", "detail": "Carga completada y verificada."})
+                on_course = True
             except Exception as exc:
+                on_course = False
                 detail = str(exc)
-                h5p_rejected = entry.get("destination", {}).get("module") == "h5p" and (
-                    "paquete h5p rechazado" in detail.lower()
-                    or "editor h5p activo" in detail.lower()
-                )
-                status = "No cargado" if h5p_rejected or getattr(exc, "code", "") in {
+                if save_clicked and not _is_moodle_rejection(entry, exc):
+                    # Se pulsó Guardar pero Moodle tardó en responder: se mira en la semana si el
+                    # recurso quedó publicado antes de pedir revisión manual.
+                    resource_id = _find_after_slow_save(client, job, entry)
+                    if resource_id:
+                        state.setdefault("completed", {})[entry["key"]] = {
+                            "prizmaResourceId": resource_id,
+                            "completedAt": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                        }
+                        state.get("pending", {}).pop(entry["key"], None)
+                        write_json_atomic(state_path, state)
+                        _record_result(job, results, {
+                            "entry": entry,
+                            "status": "Cargado",
+                            "detail": "Moodle tardó en responder, pero el recurso quedó publicado en la semana.",
+                        })
+                        on_course = True
+                        if mode == "test":
+                            break
+                        continue
+                status = "No cargado" if _is_moodle_rejection(entry, exc) or "editor h5p activo" in detail.lower() or getattr(exc, "code", "") in {
                     "DESTINATION_BLOCK_UNAVAILABLE",
-                    "H5P_PACKAGE_VALIDATION_FAILED",
                     "H5P_EDITOR_NOT_READY",
+                    "SAVE_BUTTON_NOT_FOUND",
                 } else "Revisar en Prizma"
                 _record_result(job, results, {"entry": entry, "status": status, "detail": detail})
             if mode == "test":
