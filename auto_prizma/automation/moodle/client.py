@@ -8,6 +8,7 @@ from urllib.parse import urlparse, parse_qs
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
 
+from auto_prizma.core.config import MOODLE_SAVE_RETURN_TIMEOUT_SECONDS
 from auto_prizma.domain.moodle_resources import BLOCK_LABELS, normalize_key
 from auto_prizma.domain.moodle_audit import (
     parse_activity_cards,
@@ -68,6 +69,38 @@ _SONDA_ACTIVIDAD_JS = """
   return { encabezados, texto_cuerpo: cuerpo, h5p, pdf, url: String(location.href) };
 }
 """
+
+
+# Tarjetas de actividades de la semana en una sola consulta: id, texto y nombre(s) de la actividad.
+_CARDS_JS = """elements => elements.map(element => {
+  const names = [];
+  const add = value => { value = String(value || '').replace(/\\s+/g, ' ').trim(); if (value) names.push(value); };
+  add(element.getAttribute('data-activityname'));
+  for (const node of element.querySelectorAll('[data-activityname]')) add(node.getAttribute('data-activityname'));
+  for (const node of element.querySelectorAll('.activitytitle, .activityname, .instancename')) {
+    const copy = node.cloneNode(true);
+    copy.querySelectorAll('.accesshide, .sr-only, .visually-hidden').forEach(hidden => hidden.remove());
+    add(copy.innerText || copy.textContent);
+  }
+  const extra = Array.from(element.querySelectorAll('[title], [aria-label], a[href]')).flatMap(item => [
+    item.getAttribute('title') || '', item.getAttribute('aria-label') || '', item.getAttribute('href') || '',
+  ]);
+  return {
+    id: element.id || '',
+    cmid: element.getAttribute('data-cmid') || '',
+    names,
+    text: [element.innerText || element.textContent || '', ...extra].join(' '),
+  };
+})"""
+
+
+def _names_match(expected, shown):
+    """Nombre igual o cortado: uno es el inicio del otro desde 18 caracteres (misma regla que el ZIP)."""
+    if not expected or not shown:
+        return False
+    if expected == shown:
+        return True
+    return min(len(expected), len(shown)) >= 18 and (expected.startswith(shown) or shown.startswith(expected))
 
 
 class MoodleClient:
@@ -268,7 +301,7 @@ class MoodleClient:
                 return
             self.page.goto(url, wait_until="domcontentloaded")
             try:
-                self.page.wait_for_load_state("networkidle", timeout=15_000)
+                self.page.wait_for_load_state("networkidle", timeout=5_000)
             except PlaywrightTimeoutError:
                 pass
             self.page.wait_for_timeout(250)
@@ -295,7 +328,7 @@ class MoodleClient:
             except PlaywrightTimeoutError:
                 pass
         try:
-            self.page.wait_for_load_state("networkidle", timeout=15_000)
+            self.page.wait_for_load_state("networkidle", timeout=5_000)
         except PlaywrightTimeoutError:
             pass
         self.page.wait_for_timeout(250)
@@ -508,16 +541,26 @@ class MoodleClient:
                 return str(known_resource_id)
         keys = [normalize_key(title), normalize_key(os.path.splitext(os.path.basename(file_path))[0])]
         keys = [key for key in keys if len(key) >= 8]
-        cards = self.page.locator('[id^="module-"]:visible, [data-cmid]:visible')
-        for index in range(cards.count()):
-            card = cards.nth(index)
-            text = card.evaluate("element => [element.innerText || element.textContent || '', ...Array.from(element.querySelectorAll('[title], [aria-label], a[href]')).flatMap(item => [item.getAttribute('title') || '', item.getAttribute('aria-label') || '', item.getAttribute('href') || ''])].join(' ')")
-            normalized = normalize_key(text)
-            if any(key in normalized or (min(len(normalized), len(key)) >= 18 and (normalized.startswith(key) or key.startswith(normalized))) for key in keys):
-                module_id = card.get_attribute("data-cmid") or ""
-                if not module_id:
-                    match = re.match(r"^module-(.+)$", card.get_attribute("id") or "")
-                    module_id = match.group(1) if match else ""
+        # Como el cargador de referencia: TODAS las tarjetas de la semana en una sola consulta al
+        # navegador (antes, una consulta por tarjeta) y comparación por el nombre de la actividad,
+        # aceptando el nombre cortado por Moodle hasta donde se cortó.
+        try:
+            cards = self.page.locator('[id^="module-"]:visible, [data-cmid]:visible').evaluate_all(_CARDS_JS)
+        except Exception:
+            cards = []
+        for card in cards:
+            module_id = card.get("cmid") or ""
+            if not module_id:
+                match = re.match(r"^module-(.+)$", card.get("id") or "")
+                module_id = match.group(1) if match else ""
+            names = [normalize_key(name) for name in card.get("names") or []]
+            normalized = normalize_key(card.get("text") or "")
+            if any(
+                _names_match(key, name) for key in keys for name in names
+            ) or any(
+                key in normalized or (min(len(normalized), len(key)) >= 18 and (normalized.startswith(key) or key.startswith(normalized)))
+                for key in keys
+            ):
                 return module_id or "verified-existing-" + str(title)
         try:
             visible_text = normalize_key(self.page.locator("body").inner_text())
@@ -632,14 +675,14 @@ class MoodleClient:
                 + " | ".join(diagnostics)
             ) from exc
 
-    def _assert_h5p_accepted(self, editor, path):
-        for attempt in range(6):
+    def _assert_h5p_accepted(self, editor, path, attempts=6):
+        for attempt in range(attempts):
             error = self._h5p_validation_error(path)
             if error:
                 failure = ValueError(error)
                 failure.code = "H5P_PACKAGE_VALIDATION_FAILED"
                 raise failure
-            if attempt < 5:
+            if attempt < attempts - 1:
                 editor.wait_for_timeout(500)
 
     def _upload_h5p_file(self, editor, path):
@@ -647,25 +690,33 @@ class MoodleClient:
         file_input = editor.locator('input[type="file"]').first
         file_input.wait_for(state="attached", timeout=15_000)
         file_input.set_input_files(path)
-        self._assert_h5p_accepted(editor, path)
+        # Sin pausas fijas: se avanza en cuanto aparece «Use» (o el aviso de éxito) y se revisa
+        # en cada vuelta si Moodle rechazó el paquete.
         use_button = editor.get_by_role("button", name=re.compile(r"^Use$")).first
+        self._wait_h5p_step(editor, path, use_button, attempts=40)
         try:
-            use_button.wait_for(state="visible", timeout=20_000)
-            use_button.click()
+            use_button.click(timeout=5_000)
         except Exception:
             try:
                 editor.locator("text=Use").first.click()
             except Exception:
                 pass
-        self._assert_h5p_accepted(editor, path)
-        try:
-            editor.get_by_text(re.compile("successfully uploaded|cargado correctamente", re.I)).first.wait_for(
-                state="visible",
-                timeout=10_000,
-            )
-        except Exception:
-            pass
-        editor.wait_for_timeout(3000)
+        success = editor.get_by_text(re.compile("successfully uploaded|cargado correctamente", re.I)).first
+        self._wait_h5p_step(editor, path, success, attempts=20)
+        editor.wait_for_timeout(1500)
+
+    def _wait_h5p_step(self, editor, path, target, attempts):
+        """Espera (cada 0,5 s) a que `target` sea visible; si Moodle rechaza el paquete, falla de inmediato."""
+        for attempt in range(attempts):
+            self._assert_h5p_accepted(editor, path, attempts=1)
+            try:
+                if target.is_visible():
+                    return True
+            except Exception:
+                pass
+            if attempt < attempts - 1:
+                editor.wait_for_timeout(500)
+        return False
 
     def _upload_h5p(self, title, path):
         try:
@@ -763,43 +814,123 @@ class MoodleClient:
             notification = self.page.get_by_role("checkbox", name=re.compile("Enviar notificación", re.I))
             if notification.count() and notification.first.is_checked():
                 notification.first.uncheck()
-        save_name = re.compile(
-            r"^Guardar cambios y (?:volver|regresar) al curso$|^Save and return to course$",
-            re.I,
-        )
-        save = self.page.get_by_role("button", name=save_name).first
-        if not save.count():
-            # Respaldo para temas que no exponen el nombre accesible del botón.
-            # No se incluye «Guardar cambios y mostrar»: abre otra vista.
-            save = self.page.locator(
-                '#id_submitbutton, [name="submitbutton"], '
-                'input[type="submit"][value="Guardar cambios y volver al curso"], '
-                'input[type="submit"][value="Guardar cambios y regresar al curso"], '
-                'input[type="submit"][value="Save and return to course"]'
-            ).first
+        save = self._find_save_button()
+        if save is None:
+            # Aún no se pulsó nada: el recurso no quedó guardado y el servicio puede reintentarlo.
+            error = RuntimeError(
+                "No apareció el botón «Guardar cambios y regresar al curso»; no se guardó nada. "
+                + self._visible_buttons_summary()
+            )
+            error.code = "SAVE_BUTTON_NOT_FOUND"
+            raise error
         try:
-            save.wait_for(state="visible", timeout=15_000)
             self.page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
             self.page.wait_for_timeout(1000)
             on_before_save and on_before_save()
             save.click(timeout=15_000)
         except Exception as exc:
-            footer = ""
-            try:
-                footer = self.page.locator("footer, .form-buttons, .form-actions").last.inner_text()
-            except Exception:
-                pass
+            first_line = str(exc).strip().splitlines()[0] if str(exc).strip() else type(exc).__name__
             raise RuntimeError(
-                "No se pudo pulsar Guardar cambios y regresar al curso. "
-                + "Pie del formulario: " + (footer or "no encontrado")
+                "No se pudo pulsar Guardar cambios y regresar al curso (" + first_line[:200] + "). "
+                + self._visible_buttons_summary()
             ) from exc
-        self.page.wait_for_url(
-            re.compile(r"/course/view\.php"),
-            timeout=60_000,
-            wait_until="domcontentloaded",
-        )
-        self.page.wait_for_timeout(5000)
+        # Los H5P grandes tardan en procesarse: se espera el regreso al curso en tramos cortos y,
+        # entre tramos, se revisa si el formulario muestra un error en rojo (único fallo real).
+        deadline = time.monotonic() + MOODLE_SAVE_RETURN_TIMEOUT_SECONDS
+        while True:
+            try:
+                # «commit» (como el cargador de referencia): basta con que Moodle empiece a responder
+                # con la página del curso; _verify_published espera después a que aparezcan las tarjetas.
+                self.page.wait_for_url(
+                    re.compile(r"/course/view\.php"),
+                    timeout=5_000,
+                    wait_until="commit",
+                )
+                break
+            except PlaywrightTimeoutError as exc:
+                form_error = self._form_error_text()
+                if form_error:
+                    error = RuntimeError("Moodle mostró un error en el formulario y no guardó: " + form_error)
+                    error.code = "MOODLE_FORM_ERROR"
+                    raise error from exc
+                if time.monotonic() >= deadline:
+                    error = RuntimeError(
+                        f"Moodle no regresó al curso en {MOODLE_SAVE_RETURN_TIMEOUT_SECONDS} s después de guardar."
+                    )
+                    error.code = "SAVE_NOT_CONFIRMED"
+                    raise error from exc
+        self.page.wait_for_timeout(1500)
         return self._verify_published(title, module, previous_count)
+
+    def _find_save_button(self, timeout_ms=15_000):
+        """Primer botón visible «Guardar cambios y regresar al curso»; None si no aparece a tiempo.
+
+        Se busca primero por su nombre interno en Moodle (`submitbutton2`), que no depende del
+        idioma ni de la variante del texto, y luego por el texto. Si hay varias copias (p. ej. un
+        pie de formulario fijo), se toma la primera visible en lugar de fallar por duplicado.
+        """
+        candidates = (
+            self.page.locator('input[name="submitbutton2"], button[name="submitbutton2"], #id_submitbutton2'),
+            self.page.get_by_role(
+                "button",
+                name=re.compile(r"Guardar cambios y (?:regresar|volver) al curso|Save and return to course", re.I),
+            ),
+        )
+        attempts = max(1, timeout_ms // 500)
+        for attempt in range(attempts):
+            for locator in candidates:
+                try:
+                    for index in range(locator.count()):
+                        candidate = locator.nth(index)
+                        if candidate.is_visible():
+                            return candidate
+                except Exception:
+                    continue
+            if attempt < attempts - 1:
+                self.page.wait_for_timeout(500)
+        return None
+
+    def _visible_buttons_summary(self):
+        """Página y botones visibles, para diagnosticar un guardado que no se pudo pulsar."""
+        try:
+            names = self.page.evaluate(
+                """() => Array.from(document.querySelectorAll('button, input[type="submit"], input[type="button"], a.btn'))
+                  .filter(element => element.offsetParent || element.getClientRects().length)
+                  .map(element => String(element.value || element.innerText || element.getAttribute('aria-label') || '')
+                    .replace(/\\s+/g, ' ').trim())
+                  .filter(Boolean)
+                  .slice(0, 15)"""
+            ) or []
+        except Exception:
+            names = []
+        try:
+            path = urlparse(self.page.url).path
+        except Exception:
+            path = ""
+        return "Página: " + (path or "desconocida") + ". Botones visibles: " + (", ".join(names) or "ninguno") + "."
+
+    def _form_error_text(self):
+        """Texto de los errores en rojo visibles en el formulario (o en el editor H5P); vacío si no hay."""
+        script = """() => {
+          const visible = element => !!(element.offsetParent || element.getClientRects().length);
+          const selector = '.invalid-feedback, [id^="id_error_"], span.error, .alert-danger, '
+            + '.h5p-errors, .h5peditor-field-error, .h5p-error';
+          const texts = [];
+          for (const element of document.querySelectorAll(selector)) {
+            const text = String(element.innerText || element.textContent || '').replace(/\\s+/g, ' ').trim();
+            if (text && visible(element) && !texts.includes(text)) texts.push(text);
+          }
+          return texts.join(' · ').slice(0, 500);
+        }"""
+        texts = []
+        for frame in [self.page, *getattr(self.page, "frames", [])]:
+            try:
+                text = frame.evaluate(script)
+            except Exception:
+                continue
+            if text and text not in texts:
+                texts.append(text)
+        return " · ".join(texts)
 
     def publish(self, entry, on_before_save=None):
         previous_count = self.page.get_by_text(entry["title"], exact=True).count()

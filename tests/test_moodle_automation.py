@@ -72,11 +72,14 @@ def test_save_marks_pending_then_waits_and_verifies_like_original_flow():
         def count(self):
             return int(self.present)
 
+        def nth(self, _index):
+            return self
+
+        def is_visible(self):
+            return self.present
+
         def is_checked(self):
             return False
-
-        def wait_for(self, **options):
-            events.append(("save-wait", options))
 
         def click(self, **options):
             events.append(("save-click", options))
@@ -85,9 +88,8 @@ def test_save_marks_pending_then_waits_and_verifies_like_original_flow():
         url = "https://prizma.americana.edu.co/course/modedit.php"
 
         def locator(self, selector):
-            if selector.startswith("input[name="):
-                return Locator(False)
-            return Locator()
+            # El botón se busca primero por su nombre interno submitbutton2.
+            return Locator("submitbutton2" in selector)
 
         def get_by_role(self, role, name=None):
             if role == "button" and name.fullmatch("Guardar cambios y volver al curso"):
@@ -119,8 +121,84 @@ def test_save_marks_pending_then_waits_and_verifies_like_original_flow():
     assert result == "verified-h5p-1"
     assert events.index(("mark-pending",)) < next(i for i, event in enumerate(events) if event[0] == "save-click")
     assert ("pause", 1000) in events
-    assert ("pause", 5000) in events
+    assert ("pause", 1500) in events
     assert events[-1] == ("verify", "Infografía de ejemplo", "h5p", 0)
+
+
+def test_missing_save_button_reports_buttons_and_does_not_mark_pending():
+    events = []
+
+    class Missing:
+        first = None
+
+        def __init__(self):
+            self.first = self
+
+        def count(self):
+            return 0
+
+        def is_checked(self):
+            return False
+
+    class Page:
+        url = "https://prizma.americana.edu.co/course/modedit.php?add=resource"
+
+        def locator(self, selector):
+            return Missing()
+
+        def get_by_role(self, role, name=None):
+            return Missing()
+
+        def wait_for_timeout(self, milliseconds):
+            pass
+
+        def evaluate(self, script):
+            return ["Cancelar", "Guardar y mostrar"]
+
+    client = MoodleClient.__new__(MoodleClient)
+    client.page = Page()
+    try:
+        client._save_and_verify("Recurso", "file", 0, on_before_save=lambda: events.append("mark-pending"))
+    except RuntimeError as exc:
+        assert exc.code == "SAVE_BUTTON_NOT_FOUND"
+        assert "Guardar y mostrar" in str(exc)
+        assert "/course/modedit.php" in str(exc)
+    else:
+        raise AssertionError("debía fallar sin botón de guardar")
+    assert events == []  # no se marcó como pendiente: no se pulsó Guardar
+
+
+def test_save_button_matches_text_variant_when_internal_name_is_missing():
+    class Button:
+        def __init__(self, present):
+            self.present = present
+
+        def count(self):
+            return int(self.present)
+
+        def nth(self, _index):
+            return self
+
+        def is_visible(self):
+            return self.present
+
+    names = []
+
+    class Page:
+        def locator(self, selector):
+            return Button(False)
+
+        def get_by_role(self, role, name=None):
+            names.append(name)
+            return Button(bool(name.search("Guardar cambios y volver al curso")))
+
+        def wait_for_timeout(self, milliseconds):
+            pass
+
+    client = MoodleClient.__new__(MoodleClient)
+    client.page = Page()
+    assert client._find_save_button() is not None
+    assert names[0].search("Save and return to course")
 
 
 def test_clicks_the_visible_upload_tab_and_waits_for_the_h5p_file_prompt():
@@ -199,8 +277,11 @@ def test_h5p_upload_sets_the_file_input_then_uses_the_package_like_original():
         def set_input_files(self, path):
             events.append(("set-files", path))
 
-        def click(self):
+        def click(self, **options):
             events.append(("click-" + self.name,))
+
+        def is_visible(self):
+            return True
 
     class Editor:
         def locator(self, selector):
@@ -226,7 +307,8 @@ def test_h5p_upload_sets_the_file_input_then_uses_the_package_like_original():
     assert events[0] == ("wait-file-input", {"state": "attached", "timeout": 15_000})
     assert events[1] == ("set-files", "C:/resources/example.h5p")
     assert ("click-use",) in events
-    assert events[-1] == ("pause", 3000)
+    # Sin pausas fijas largas: «Use» y el aviso de éxito ya visibles → solo la pausa final corta.
+    assert [event for event in events if event[0] == "pause"] == [("pause", 1500)]
 
 
 def test_h5p_rejected_package_cancels_the_form():
@@ -558,3 +640,26 @@ def test_auditoria_reintenta_si_playwright_agota_tiempo_de_navegacion():
     assert context.pages[0].closed is True
     assert client.audit_page.goto_count == 1
     assert 2_000 in client.audit_page.waits
+
+
+def test_existing_resource_is_found_by_truncated_activity_name_in_one_query():
+    calls = []
+
+    class Cards:
+        def evaluate_all(self, script):
+            calls.append("cards")
+            return [
+                {"id": "module-9", "cmid": "", "names": ["Otro recurso de la semana"], "text": "Otro recurso"},
+                {"id": "module-77", "cmid": "", "names": ["Metodología de análisis jurídico de operac"], "text": "x"},
+            ]
+
+    class Page:
+        def locator(self, selector):
+            return Cards()
+
+    client = MoodleClient.__new__(MoodleClient)
+    client.page = Page()
+    client._wait_for_week_content = lambda: None
+    found = client.find_existing_resource("Metodología de análisis jurídico de operaciones empresariales.")
+    assert found == "77"
+    assert calls == ["cards"]  # una sola consulta para todas las tarjetas
